@@ -1,45 +1,88 @@
-const covers = Array.from(document.querySelectorAll(".cover"));
-const book = document.getElementById("book");
-const time = document.getElementById("time");
-const progress = document.getElementById("progress");
-
-covers.forEach((cover, index) => {
-  cover.addEventListener("click", () => {
-    covers.forEach((item, other) => {
-      const position = (other - index + covers.length) % covers.length;
-      item.className = "cover " + ["front", "right", "left"][position];
-      item.setAttribute("aria-pressed", String(item === cover));
-    });
-    book.textContent = cover.getAttribute("aria-label");
-    time.textContent = cover.dataset.position;
-    progress.value = Number(cover.dataset.progress);
-  });
+const $ = (selector) => document.querySelector(selector);
+const menu = $(".menu-toggle");
+const collapse = () => menu.setAttribute("aria-expanded", "false");
+const narrow = matchMedia("(max-width: 830px)");
+function layout() {
+  collapse();
+  menu.hidden = !narrow.matches;
+}
+layout();
+narrow.addEventListener("change", layout);
+menu.addEventListener("click", () => {
+  menu.setAttribute(
+    "aria-expanded",
+    String(menu.getAttribute("aria-expanded") !== "true"),
+  );
+});
+document.addEventListener("click", (event) => {
+  if (!menu.contains(event.target)) collapse();
+});
+document.addEventListener("focusin", (event) => {
+  if (!event.target.closest(".nav")) collapse();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+    collapse();
+    menu.focus();
+  }
 });
 
-// Without JavaScript, each gallery link still opens the original screenshot.
+const copy = $("#copy");
+if (navigator.clipboard?.writeText) {
+  copy.hidden = false;
+  let reset;
+  copy.addEventListener("click", async () => {
+    const code = $(".copy-row code");
+    const result = copy.querySelector("span");
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      result.textContent = "Скопировано";
+    } catch {
+      getSelection()?.selectAllChildren(code);
+      result.textContent = "Скопируйте адрес";
+    }
+    clearTimeout(reset);
+    reset = setTimeout(() => {
+      result.textContent = "Копировать";
+    }, 2500);
+  });
+}
+
+// Links also work as direct access to the original captures without JS.
 const screens = [...document.querySelectorAll(".tour-nav a")];
-const preview = document.querySelector(".cabinet-preview");
-const modal = document.getElementById("tour-dialog");
-const larger = document.getElementById("tour-original");
-let screenIndex = 0;
+const preview = $(".frame");
+const modal = $("#tour-dialog");
+const larger = $("#tour-original");
+const strip = $(".tour-nav");
+$(".pager").hidden = false;
+let current = 0;
 function showScreen(index) {
-  screenIndex = (index + screens.length) % screens.length;
-  const selected = screens[screenIndex];
+  current = (index + screens.length) % screens.length;
+  const selected = screens[current];
   screens.forEach((link, i) => {
-    if (i === screenIndex) link.setAttribute("aria-current", "true");
+    if (i === current) link.setAttribute("aria-current", "true");
     else link.removeAttribute("aria-current");
   });
-  for (const link of preview.querySelectorAll("a")) link.href = selected.href;
+  const title = selected.textContent.trim();
+  preview.href = selected.href;
+  preview.setAttribute("aria-label", "Увеличить снимок · " + title);
   const image = preview.querySelector("img");
   image.alt = selected.dataset.alt;
   image.src = selected.href;
-  preview.querySelector("figcaption span").textContent =
-    selected.dataset.caption;
+  $("#caption").textContent = selected.dataset.caption;
+  $("#counter").textContent = current + 1 + " / " + screens.length;
+  if (strip.scrollWidth > strip.clientWidth) {
+    strip.scrollLeft +=
+      selected.getBoundingClientRect().left +
+      selected.offsetWidth / 2 -
+      strip.getBoundingClientRect().left -
+      strip.clientWidth / 2;
+  }
   if (modal.open) loadLarger();
 }
 function loadLarger() {
-  const selected = screens[screenIndex];
-  document.getElementById("tour-title").textContent = selected.textContent;
+  const selected = screens[current];
+  $("#tour-title").textContent = selected.textContent.trim();
   const image = larger.querySelector("img");
   larger.href = selected.href;
   image.src = selected.href;
@@ -54,31 +97,34 @@ function plainClick(event) {
     event.button === 0
   );
 }
-function arrow(event) {
-  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-  event.preventDefault();
-  const start = modal.open ? screenIndex : screens.indexOf(event.currentTarget);
-  showScreen(start + (event.key === "ArrowLeft" ? -1 : 1));
-  if (!modal.open) screens[screenIndex].focus();
-}
 screens.forEach((link, index) => {
   link.addEventListener("click", (event) => {
     if (!plainClick(event)) return;
     event.preventDefault();
     showScreen(index);
   });
-  link.addEventListener("keydown", arrow);
 });
+function arrow(event) {
+  if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  const from = screens.indexOf(event.target);
+  showScreen(
+    (from < 0 ? current : from) + (event.key === "ArrowLeft" ? -1 : 1),
+  );
+  if (!modal.open && from >= 0) screens[current].focus({ preventScroll: true });
+}
+$(".tour").addEventListener("keydown", arrow);
 preview.addEventListener("click", (event) => {
-  if (!event.target.closest("a") || !plainClick(event) || !modal.showModal)
-    return;
+  if (!plainClick(event) || !modal.showModal) return;
   event.preventDefault();
   loadLarger();
   modal.showModal();
 });
-modal.addEventListener("keydown", arrow);
+document.querySelectorAll("[data-move]").forEach((button) => {
+  button.addEventListener("click", () =>
+    showScreen(current + Number(button.dataset.move)),
+  );
+});
 modal.addEventListener("click", (event) => {
-  const move = event.target.closest("[data-move]");
-  if (move) showScreen(screenIndex + Number(move.dataset.move));
   if (event.target === modal || event.target.id === "tour-close") modal.close();
 });

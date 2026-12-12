@@ -1,3 +1,4 @@
+import { icon } from "../src/cabinet-icons.js";
 import { zipSync } from "../src/vendor/fflate.js";
 import { createHash } from "node:crypto";
 import {
@@ -19,7 +20,12 @@ const { version, minimum_chrome_version: minimum } = JSON.parse(
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid version");
 const assets = {
   "LICENSE.txt": "LICENSE",
-  "icon.svg": "icons/icon.svg",
+  "icon.svg": "site/icon.svg",
+  "cabinet-paper.svg": "src/cabinet-paper.svg",
+  "reading-room.webp": "site/reading-room.webp",
+  "reading-room-small.webp": "site/reading-room-small.webp",
+  "tour-cabinet.webp": "site/tour-cabinet.webp",
+  "tour-download.png": "site/tour-download.png",
   "hall.webp": "site/hall.webp",
   "cabinet.png": "site/cabinet.png",
   "tour-reader.png": "site/tour-reader.png",
@@ -57,9 +63,15 @@ for (const type of ["extension", "source"]) {
     throw new Error(`Invalid checksum for ${file}`);
   assets[file] = "dist/" + file;
   assets[sha] = "dist/" + sha;
-  if (type === "extension") size = Math.ceil(data.length / 1024) + " КиБ";
+  if (type === "extension")
+    size = (data.length / (1024 * 1024)).toFixed(1).replace(".", ",") + " МБ";
 }
 const index = read("site/index.html")
+  .replace(/{{icon:(\w+)}}/g, (_, name) => {
+    const svg = icon(name);
+    if (svg.includes("undefined")) throw new Error("Unknown site icon " + name);
+    return svg;
+  })
   .replaceAll("{{version}}", version)
   .replaceAll("{{minimum}}", minimum)
   .replaceAll("{{size}}", size);
@@ -80,10 +92,16 @@ const anchors = new Map([
   ["Скачивание и форматы", "download"],
   ["Имена, теги и архивы", "organize"],
   ["Плеер и клавиши", "player"],
+  ["3D-зал", "hall"],
+  ["Копия на устройство", "device"],
   ["Перенос на другой компьютер", "portable"],
 ]);
 function documentPage(path) {
   const [heading, ...blocks] = read(path)
+    .replaceAll(
+      "dowlit-extension-<версия>.zip",
+      "dowlit-extension-" + version + ".zip",
+    )
     .trim()
     .replaceAll("\r\n", "\n")
     .split(/\n\s*\n/);
@@ -121,11 +139,11 @@ function documentPage(path) {
 </head>
 <body>
 <a class="skip" href="#main">К содержимому</a>
-<header>
+<header class="mast">
   <nav class="wrap nav" aria-label="Основная навигация">
-    <a href="index.html" class="brand"><img src="icon.svg" alt="" width="40" height="40">dowlit</a>
-    <a href="index.html">О расширении</a>
-    <a class="nav-cta" href="index.html#install">Установка</a>
+    <a href="index.html" class="brand">${icon("BookOpen")}Dowlit</a>
+    <a href="index.html">На главную</a>
+    <a class="nav-cta" href="index.html#install">${icon("ArrowDownToLine")}Установка</a>
   </nav>
 </header>
 <main id="main" class="wrap guide">
@@ -137,6 +155,7 @@ function documentPage(path) {
 </main>
 <footer><div class="wrap footnote">
   <span>Dowlit ${version}</span>
+  <a href="changes.html">Что нового</a>
   <a href="guide.html">Руководство</a>
   <a href="privacy.html">Приватность</a>
   <a href="index.html#code">Исходный код</a>
@@ -150,8 +169,11 @@ const pages = {
   "changes.html": documentPage("docs/CHANGELOG.md"),
   "privacy.html": documentPage("PRIVACY.md"),
 };
+// A cached stylesheet or gallery script from a different site revision can
+// outlive the HTML on Pages. Fingerprint UI assets independently of the ZIP.
+const revisions = new Map();
 for (const [name, html] of Object.entries(pages)) {
-  for (const [, link] of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
+  for (const [, link] of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
     if (link === "https://www.litres.ru/") continue;
     const [file, fragment] = link.split("#");
     if (Object.hasOwn(assets, file)) continue;
@@ -159,6 +181,19 @@ for (const [name, html] of Object.entries(pages)) {
     if (!page || (fragment && !page.includes(`id="${fragment}"`)))
       throw new Error(`Broken link in ${name}: ${link}`);
   }
+  pages[name] = html.replace(
+    /(href|src|srcset)="([\w-]+\.(?:css|js|png|svg|webp))"/g,
+    (_, attr, file) => {
+      if (!revisions.has(file)) {
+        const bytes = readFileSync(join(root, assets[file]));
+        revisions.set(
+          file,
+          createHash("sha256").update(bytes).digest("hex").slice(0, 12),
+        );
+      }
+      return attr + '="' + file + "?v=" + revisions.get(file) + '"';
+    },
+  );
 }
 rmSync(dest, { recursive: true, force: true });
 mkdirSync(dest, { recursive: true });

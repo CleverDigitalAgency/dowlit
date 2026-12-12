@@ -31,6 +31,27 @@ jobs:
       - run: node scripts/prepare-pages.mjs
         env:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+      # A later change to the site alters the source ZIP even when the extension
+      # is unchanged. Keep both downloads identical to the published version.
+      - name: Keep published release downloads stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(jq -er .version manifest.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
+          if grep -Fxq "v$version" <<< "$tags"; then
+            src="dowlit-source-$version.zip"
+            ext="dowlit-extension-$version.zip"
+            dest="$RUNNER_TEMP/dowlit-downloads"
+            gh release download "v$version" --repo "$GITHUB_REPOSITORY" --dir "$dest" \
+              --pattern "$src" --pattern "$src.sha256" --pattern "$ext.sha256"
+            (cd "$dest" && sha256sum "$src" | cmp - "$src.sha256")
+            (cd dist/site && sha256sum "$ext" | cmp - "$dest/$ext.sha256")
+            cp "$dest/$src" "$dest/$src.sha256" dist/site/
+          fi
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: dist/site

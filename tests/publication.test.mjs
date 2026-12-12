@@ -42,6 +42,14 @@ test("Pages config preserves subpaths and keeps downloads local to the selected 
       );
       assert.ok(html.includes('href="dowlit-extension-{{version}}.zip"'));
       assert.ok(!html.includes("data-repository"));
+      assert.ok(!html.includes("data-source"));
+      const [main, footer] = html.split('<footer id="code">');
+      assert.ok(!main.includes(">Репозиторий</a>"));
+      assert.ok(
+        footer.includes(
+          'href="https://github.com/example-user/books">Репозиторий</a>',
+        ),
+      );
     }
   }
 });

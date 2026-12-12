@@ -54,13 +54,11 @@ export function preparePages(
           /<a\b[^>]*data-issues[^>]*>/,
           '<a href="' + github + '/issues">',
         )
-        .replace(
-          '<a href="changes.html">',
-          '<a href="' + github + '">Репозиторий</a>\n<a href="changes.html">',
-        );
+        .replace(/<a\b[^>]*data-source[^>]*>/, '<a href="' + github + '">');
       if (
         !result.includes(github + '/issues"') ||
-        !result.includes(">GitHub ↗</a>")
+        !result.includes(">GitHub ↗</a>") ||
+        !result.includes(github + '">Репозиторий</a>')
       )
         throw Error("Проверьте ссылки GitHub в site/index.html.");
     }

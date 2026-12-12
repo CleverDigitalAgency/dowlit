@@ -41,7 +41,9 @@ try {
     await p.goto(pathToFileURL(join(root, filename)).href);
     assert.equal(await p.locator("html").getAttribute("lang"), "ru");
     assert.equal(await p.locator("h1").count(), 1);
-    for (const width of [1440, 1024, 834, 768, 390, 320]) {
+    for (const width of [
+      1920, 1440, 1280, 1024, 981, 834, 830, 768, 731, 600, 390, 375, 320,
+    ]) {
       await p.setViewportSize({ width, height: width > 900 ? 850 : 760 });
       const overflow = await p.evaluate(
         () => document.documentElement.scrollWidth - innerWidth,
@@ -52,19 +54,50 @@ try {
     }
     if (filename !== "index.html") continue;
     await p.setViewportSize({ width: 1300, height: 850 });
-    await p.locator(".cover.right").click();
+    await p.locator(".interior img").evaluate((n) => n.decode());
+    assert.ok(
+      (await p.locator("link[rel='stylesheet']").getAttribute("href")).match(
+        /style\.css\?v=[0-9a-f]{12}$/,
+      ),
+    );
+    assert.ok(
+      (await p.locator("script[src]").getAttribute("src")).match(
+        /site\.js\?v=[0-9a-f]{12}$/,
+      ),
+    );
+    const demo = p.locator(".actions a[href='hall/index.html']");
+    assert.equal(await demo.getAttribute("target"), "_blank");
+    await p.setViewportSize({ width: 390, height: 760 });
+    await p.locator(".menu-toggle").click();
+    await p.locator("#menu").waitFor();
+    await p.keyboard.press("Escape");
+    await p.locator("#menu").waitFor({ state: "hidden" });
+    await p.setViewportSize({ width: 1300, height: 850 });
     await p.locator("a[href='#features']").last().click();
     const links = p.locator(".tour-nav a");
+    assert.equal(await links.count(), 7);
+    assert.equal((await links.first().innerText()).trim(), "Кабинет");
     for (const link of await links.all()) {
       await link.click();
       const img = p.locator(".cabinet-preview img");
       await img.evaluate((n) => n.decode());
+      assert.ok(await img.evaluate((n) => n.naturalWidth >= 1440));
+      assert.equal(
+        await p.locator("#caption").innerText(),
+        await link.getAttribute("data-caption"),
+      );
+      assert.equal(
+        await img.getAttribute("alt"),
+        await link.getAttribute("data-alt"),
+      );
       assert.ok(
         (await img.getAttribute("src")).endsWith(
           await link.getAttribute("href"),
         ),
       );
     }
+    await p.locator(".pager [data-move='1']").click();
+    assert.equal(await links.first().getAttribute("aria-current"), "true");
     await links.first().focus();
     await p.keyboard.press("ArrowRight");
     await p.locator(".cabinet-preview img").evaluate((n) => n.decode());
@@ -78,6 +111,15 @@ try {
     await p.keyboard.press("Escape");
     await modal.waitFor({ state: "hidden" });
     await p.locator(".faq summary").first().click();
+    assert.ok(await p.locator(".faq details[open] p").first().isVisible());
+    await p.setViewportSize({ width: 390, height: 760 });
+    await links.last().click();
+    await p.locator(".frame").click();
+    assert.equal(await p.locator("#tour-title").innerText(), "3D-зал");
+    await p.locator("dialog [data-move='1']").click();
+    assert.equal(await p.locator("#tour-title").innerText(), "Кабинет");
+    await p.locator("#tour-close").click();
+    await p.setViewportSize({ width: 1300, height: 850 });
     for (const type of ["extension", "source"]) {
       const name = "dowlit-" + type + "-" + version + ".zip";
       const [download] = await Promise.all([
@@ -99,7 +141,7 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(
-    "Site: four pages at six widths, gallery, keyboard, FAQ, two local ZIPs and SHA-256 OK",
+    "Site: four pages at 13 widths, seven screenshots, mobile menu, keyboard, FAQ, two local ZIPs and SHA-256 OK",
   );
 } finally {
   await browser.close();

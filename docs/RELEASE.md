@@ -107,7 +107,7 @@
 
 ### GitHub Pages
 
-**Запуск этого сценария публикует сайт и оба ZIP, даже если выпуск ещё в черновике.** Запускайте его, когда готовы открыть загрузки. Сайт работает независимо от раздела Releases.
+**Запуск этого сценария публикует сайт и оба ZIP, даже если выпуск ещё в черновике.** Запускайте его, когда готовы открыть загрузки. Если версия уже опубликована, Pages берёт архив её исходников и контрольную сумму из Releases. Сборка останавливается, если расширение отличается от опубликованного. Для правок только сайта сохраните текущую версию. Для изменений расширения повысьте номер версии.
 
 1. Один раз выберите **Settings → Pages → Build and deployment → Source → GitHub Actions**. Это [настройка источника сайта](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site). Ветку `gh-pages` создавать не нужно.
 2. В **Settings → Environments** выберите или создайте окружение `github-pages`. В **Deployment branches and tags** выберите **Selected branches and tags** и разрешите только основную ветку. При необходимости [добавьте подтверждение публикации](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
