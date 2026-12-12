@@ -546,7 +546,7 @@ async function getState() {
       ).length,
       failed: jobs.filter((j) => j.status === "failed").length,
     },
-    version: "1.5.0",
+    version: "1.6.0",
   };
 }
 let nextPlanCleanupAt = 0;
@@ -1539,6 +1539,10 @@ async function recordLocalScan(input, rootId) {
   if (!Array.isArray(input) || input.length > 50000)
     throw new Error("Слишком много файлов для одного каталога");
   const files = input.map((row) => ({
+    localId: String(row.localId || ""),
+    addedAt: Number(row.addedAt) || 0,
+    fingerprint: String(row.fingerprint || ""),
+    duplicateOf: row.duplicateOf ? String(row.duplicateOf) : null,
     path: String(row.path || ""),
     name: String(row.name || ""),
     size: Math.max(0, Number(row.size) || 0),

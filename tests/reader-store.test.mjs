@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../src/db.js";
+import { reconcileFiles } from "../src/file-identity.js";
+import { scanDirectory } from "../src/local-files.js";
 import {
   saveReading,
   loadReading,
@@ -39,6 +41,10 @@ function setup(t) {
   t.mock.method(db, "put", async (store, row) =>
     meta.set(row.key, structuredClone(row)),
   );
+  t.mock.method(db, "putMany", async (_, rows, remove = []) => {
+    for (const key of remove) meta.delete(key);
+    for (const row of rows) meta.set(row.key, structuredClone(row));
+  });
   t.mock.method(db, "delete", async (store, key) => meta.delete(key));
   t.mock.method(db, "prefix", async (store, prefix) =>
     [...meta.values()].filter((row) => row.key?.startsWith(prefix)),
@@ -204,4 +210,225 @@ test("reading moves leave unrelated destinations, unconfirmed moves and disabled
     1,
   );
   assert.equal(meta.has("reading:old:Книга.txt"), false);
+});
+
+async function reconcile(root, rootId = "old", options = {}) {
+  const rows = await scanDirectory(root);
+  const identity = await reconcileFiles(rootId, root, rows, options);
+  const result = await syncReading(rootId, root, rows);
+  return { rows, ...identity, syncWarning: result.warning };
+}
+
+test("external rename moves a legacy reading, and a late tab save follows its ID even if the original path is reused", async (t) => {
+  const { root, meta, enable } = setup(t);
+  enable("old", false);
+  await seed(root, path, "before");
+  await saveReading("old", root, path, entry());
+  await reconcile(root);
+  const { localId, record } = await loadReading("old", root, path);
+  const to = "Новая папка/Новый город.txt";
+  await seed(root, to, "before");
+  await seed(root, path, "another");
+  const moved = await reconcile(root);
+  assert.deepEqual(moved.renames, [{ from: path, to }]);
+  assert.equal(meta.has(key("old")), false);
+  const reopened = await loadReading("old", root, to);
+  assert.equal(reopened.record.readingId, record.readingId);
+  assert.equal(reopened.localId, localId);
+  assert.equal(reopened.record.progress, 0.4);
+  assert.deepEqual(reopened.record.bookmarks, entry().bookmarks);
+  assert.deepEqual(reopened.record.history, entry().history);
+  assert.equal((await loadReading("old", root, path)).record, undefined);
+  await saveReading("old", root, path, { ...entry(990), index: 2 });
+  await saveReading("old", root, path, {
+    ...record,
+    localId,
+    updatedAt: 1000,
+    index: 99,
+  });
+  assert.equal((await loadReading("old", root, to)).record.index, 99);
+  assert.equal((await loadReading("old", root, path)).record.index, 2);
+});
+
+test("temporary removal preserves a book, including its first ever save while missing", async (t) => {
+  const { root, meta, enable } = setup(t);
+  enable("old", false);
+  await seed(root, path, "read");
+  await reconcile(root);
+  const { localId } = await loadReading("old", root, path);
+  assert.ok(localId);
+  root.children.clear();
+  await reconcile(root);
+  await saveReading("old", root, path, { ...entry(), localId });
+  assert.equal(meta.has(key("old")), false);
+  await seed(root, "После возврата.txt", "read");
+  await reconcile(root);
+  const returned = await loadReading("old", root, "После возврата.txt");
+  assert.equal(returned.localId, localId);
+  assert.equal(returned.record.index, 27);
+  assert.deepEqual(returned.record.bookmarks, entry().bookmarks);
+  assert.equal(meta.has("detached-reading:old:" + localId), false);
+});
+
+test("swapping names preserves two books and restored originals never inherit a replacement's history", async (t) => {
+  const { root, enable } = setup(t);
+  enable("old", false);
+  const a = "A.txt",
+    b = "B.txt";
+  await seed(root, a, "alpha");
+  await seed(root, b, "beta");
+  await reconcile(root);
+  await saveReading("old", root, a, { ...entry(), index: 1, history: [1] });
+  await saveReading("old", root, b, { ...entry(), index: 2, history: [2] });
+  await seed(root, a, "beta");
+  await seed(root, b, "alpha");
+  await reconcile(root);
+  assert.equal((await loadReading("old", root, a)).record.index, 2);
+  assert.equal((await loadReading("old", root, b)).record.index, 1);
+  await seed(root, a, "new");
+  await reconcile(root);
+  assert.equal((await loadReading("old", root, a)).record, undefined);
+  await saveReading("old", root, a, { ...entry(), index: 3, history: [3] });
+  await seed(root, a, "beta");
+  await reconcile(root);
+  assert.deepEqual((await loadReading("old", root, a)).record.history, [2]);
+  await seed(root, "C.txt", "new");
+  await reconcile(root);
+  assert.deepEqual(
+    (await loadReading("old", root, "C.txt")).record.history,
+    [3],
+  );
+});
+
+test("portable-only reading follows a move, restores on another profile and guards a reused name", async (t) => {
+  const { root, meta, enable } = setup(t);
+  enable("old", true, true);
+  enable("new", true, true);
+  const to = "Романы/Переезд.txt";
+  await seed(root, path, "book");
+  await reconcile(root);
+  await saveReading("old", root, path, entry());
+  meta.delete(key("old"));
+  root.children.delete("Автор");
+  await seed(root, to, "book");
+  const moved = await reconcile(root);
+  assert.equal(moved.warning, undefined);
+  assert.equal(moved.syncWarning, undefined);
+  const result = await reconcile(root, "new");
+  assert.equal(result.syncWarning, undefined);
+  const restored = await loadReading("new", root, to);
+  assert.equal(restored.record.index, 27);
+  assert.deepEqual(restored.record.history, entry().history);
+  assert.deepEqual(restored.record.bookmarks, entry().bookmarks);
+  await seed(root, path, "new bytes");
+  await reconcile(root);
+  assert.equal((await loadReading("old", root, path)).record, undefined);
+  const save = await saveReading("old", root, path, {
+    ...entry(1100),
+    index: 55,
+  });
+  assert.equal(save.warning, undefined);
+  assert.equal((await loadReading("old", root, to)).record.index, 27);
+  assert.equal((await loadReading("old", root, path)).record.index, 55);
+  const another = await reconcile(root, "new");
+  assert.equal(another.syncWarning, undefined);
+  assert.equal((await loadReading("new", root, to)).record.index, 27);
+  assert.equal((await loadReading("new", root, path)).record.index, 55);
+  assert.equal(
+    (await paths(root)).filter((p) => p.startsWith(".dowlit/reading/")).length,
+    3,
+  );
+});
+
+test("ambiguous copies keep their separate positions and recover them when original names return", async (t) => {
+  const { root, enable } = setup(t);
+  enable("old", false);
+  for (const name of ["A.txt", "B.txt"]) await seed(root, name, "identical");
+  await reconcile(root);
+  await saveReading("old", root, "A.txt", { ...entry(), index: 1 });
+  await saveReading("old", root, "B.txt", { ...entry(), index: 2 });
+  root.children.clear();
+  await seed(root, "C.txt", "identical");
+  await reconcile(root);
+  assert.equal((await loadReading("old", root, "C.txt")).record, undefined);
+  await seed(root, "A.txt", "identical");
+  await seed(root, "B.txt", "identical");
+  await reconcile(root);
+  assert.equal((await loadReading("old", root, "A.txt")).record.index, 1);
+  assert.equal((await loadReading("old", root, "B.txt")).record.index, 2);
+});
+
+test("portable same-path tag edits keep the original reading while an unconfirmed content change does not", async (t) => {
+  const { root } = setup(t);
+  await seed(root, path, "old");
+  await reconcile(root);
+  await saveReading("old", root, path, entry());
+  await seed(root, path, "new metadata");
+  const result = await reconcile(root, "old", {
+    renames: [{ from: path, to: path }],
+  });
+  assert.equal(result.warning, undefined);
+  assert.equal(result.syncWarning, undefined);
+  await reconcile(root, "new");
+  assert.equal((await loadReading("new", root, path)).record.index, 27);
+  await seed(root, path, "unrelated");
+  await reconcile(root);
+  assert.equal((await loadReading("old", root, path)).record, undefined);
+});
+
+test("a reader opened between a path replacement and rescan cannot save over the former owner", async (t) => {
+  const { root, enable, meta } = setup(t);
+  enable("old", false);
+  await seed(root, path, "first");
+  await reconcile(root);
+  await saveReading("old", root, path, entry());
+  const snapshot = await (await seed(root, path, "other")).getFile();
+  await assert.rejects(
+    loadReading("old", root, path, { snapshot }),
+    /Файл изменился/,
+  );
+  assert.equal(meta.get(key("old")).index, 27);
+  await reconcile(root);
+  assert.equal(
+    (await loadReading("old", root, path, { snapshot })).record,
+    undefined,
+  );
+});
+
+test("a copy dropped at an earlier name does not silently import the original's backup", async (t) => {
+  const { root } = setup(t);
+  const to = "Current.txt";
+  await seed(root, path, "same bytes");
+  await reconcile(root);
+  await saveReading("old", root, path, entry());
+  root.children.delete("Автор");
+  await seed(root, to, "same bytes");
+  await reconcile(root);
+  await seed(root, path, "same bytes");
+  await reconcile(root);
+  const copy = await loadReading("old", root, path);
+  assert.equal(copy.record, undefined);
+  assert.ok(copy.warning);
+  assert.equal((await loadReading("old", root, to)).record.index, 27);
+});
+
+test("an editor can confirm a same-path change after another scan detached an open reader", async (t) => {
+  const { root, enable } = setup(t);
+  enable("old", false);
+  await seed(root, path, "content");
+  await reconcile(root);
+  const { localId } = await loadReading("old", root, path);
+  await saveReading("old", root, path, { ...entry(), localId });
+  await seed(root, path, "content with edited tags");
+  await reconcile(root);
+  assert.equal((await loadReading("old", root, path)).record, undefined);
+  await saveReading("old", root, path, { ...entry(1210), localId, index: 44 });
+  const result = await reconcile(root, "old", {
+    renames: [{ from: path, to: path, localId }],
+  });
+  const confirmed = await loadReading("old", root, path);
+  assert.equal(confirmed.localId, localId);
+  assert.equal(confirmed.record.index, 44);
+  assert.deepEqual(confirmed.record.bookmarks, entry().bookmarks);
+  assert.deepEqual(result.missing, []);
 });

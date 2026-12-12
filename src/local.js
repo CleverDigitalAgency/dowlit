@@ -1,9 +1,15 @@
 import { searchFilter, narratorCredit } from "./cabinet-shelves.js";
 import { audioBatchEditor } from "./audio-batch-ui.js";
 import { listening } from "./listening.js";
-import { getCatalogOptions, getCatalogStatus } from "./audio-catalog.js";
-import { moveReading } from "./reader-store.js";
-import { indexFolder } from "./cabinet-catalog.js";
+import { watchFolder } from "./folder-watch.js";
+import {
+  getCatalogOptions,
+  getCatalogStatus,
+  listEditions,
+} from "./audio-catalog.js";
+import { openGroups } from "./audio-groups.js";
+import { infoForRows } from "./book-info.js";
+import { scanFolder } from "./cabinet-catalog.js";
 import * as localFiles from "./local-files.js";
 import { listArchive, extractArchive } from "./archive.js";
 import {
@@ -165,37 +171,6 @@ async function background(action, payload = {}) {
     return null;
   }
 }
-function plainRows(items) {
-  return items.map(
-    ({
-      path,
-      name,
-      size,
-      lastModified,
-      bookId,
-      title,
-      author,
-      narrator,
-      series,
-      seriesIndex,
-      kind,
-      extension,
-    }) => ({
-      path,
-      name,
-      size,
-      lastModified,
-      bookId,
-      title,
-      author,
-      narrator,
-      series,
-      seriesIndex,
-      kind,
-      extension,
-    }),
-  );
-}
 function selectedRows() {
   return rows.filter((r) => selected.has(r.id));
 }
@@ -266,11 +241,10 @@ function showOptions(options, warning = "") {
   $("portable-error").textContent = warning;
   if (warning) $("portable").open = true;
 }
-async function updateIndex(config) {
+async function updateIndex(result) {
   const controls = [portableToggle, historyToggle];
   controls.forEach((n) => (n.disabled = true));
   try {
-    const result = await indexFolder(localRootId, root, rows, config);
     // Embedded Files uses the cabinet's snapshot scheduler.
     if (result.options.portable && window === parent) {
       try {
@@ -440,6 +414,18 @@ async function selectFolder(target) {
     renderDirectoryTabs();
   }
 }
+const watcher = watchFolder({
+  enabled: () =>
+    !!root &&
+    !operation &&
+    !folderChanging &&
+    (!shell || !window.frameElement.hidden) &&
+    !document.querySelector("dialog[open]"),
+  onChange: () => scan().catch(displayError),
+  onDenied: () => {
+    $("permission-message").hidden = false;
+  },
+});
 async function scan({ renames, options } = {}) {
   if (!root) throw new Error("Сначала выберите папку с книгами.");
   const op = setBusy("scan", "Читаем вашу папку");
@@ -447,12 +433,16 @@ async function scan({ renames, options } = {}) {
   portableToggle.disabled = historyToggle.disabled = true;
   try {
     const old = new Map(rows.map((r) => [r.path, r]));
-    const found = await localFiles.scanDirectory(root, {
+    const result = await scanFolder(localFiles.getLibraryRootId(root), root, {
+      renames,
+      options,
       signal: op.controller.signal,
       onProgress: (p) =>
         updateProgress(`${p.count || 0} файлов · ${p.path || ""}`),
     });
-    rows = found.map((r) => {
+    const info = await infoForRows(localFiles.getLibraryRootId(root));
+    rows = result.rows.map((r) => {
+      r.bookFields = info.get(r.localId)?.fields;
       const prior = old.get(r.path);
       return prior?.tags &&
         prior.lastModified === r.lastModified &&
@@ -482,12 +472,8 @@ async function scan({ renames, options } = {}) {
       [...selected].filter((id) => rows.some((r) => r.id === id)),
     );
     render();
-    await background("recordLocalScan", {
-      rootId: localFiles.getLibraryRootId(root),
-      files: plainRows(rows),
-    });
-    updateProgress("Собираем книги и аудиодорожки…");
-    await updateIndex({ options, renames, signal: op.controller.signal });
+    await updateIndex(result);
+    watcher.start(root, rows);
     updateProgress(`${filesCount(rows.length)} в каталоге`, 100);
   } finally {
     if (portableToggle.disabled) {
@@ -539,6 +525,7 @@ function fileMatches(row, matches) {
   const info = playable.get(row.path);
   const tags = row.tags?.fields || row.cachedFields || {};
   return matches(
+    ...Object.values(row.bookFields || {}),
     row.name,
     row.path,
     row.title,
@@ -709,6 +696,7 @@ function renderSelection() {
   ).length;
   const batch = $("audio-batch");
   batch.disabled = !!operation || !audioCount;
+  $("audio-groups").disabled = !!operation || !audioCount;
   batch.title = audioCount
     ? (n ? "Выбранные аудиофайлы" : "Все показанные аудиофайлы") +
       " · " +
@@ -749,6 +737,7 @@ async function cacheTags(row, file, tags) {
     key: cacheKey(row.path),
     size: file.size,
     lastModified: file.lastModified,
+    hasCover: !!tags.cover?.data?.length,
     fields,
     format: tags.format,
   });
@@ -1226,11 +1215,6 @@ async function applyRename() {
           p.total ? (p.completed / p.total) * 100 : 0,
         ),
     });
-    result.readingWarnings = await moveReading(
-      localFiles.getLibraryRootId(root),
-      root,
-      result.renamed,
-    );
     for (const renamed of result.renamed || []) {
       const original = rows.find((r) => r.path === renamed.from),
         fields = original?.tags?.fields || original?.cachedFields;
@@ -1257,16 +1241,12 @@ async function applyRename() {
     op.controller.signal.aborted
       ? "Переименование остановлено"
       : "Переименование завершено",
-    `Переименовано: ${result.renamed?.length || 0}. Ошибок: ${result.errors?.length || 0}.` +
-      (result.readingWarnings.length
-        ? ` Проверьте данные чтения для файлов: ${result.readingWarnings.length}.`
-        : ""),
+    `Переименовано: ${result.renamed?.length || 0}. Ошибок: ${result.errors?.length || 0}.`,
     (result.renamed || []).map((r) => ({
       path: r.to,
       detail: `Раньше: ${r.from}`,
     })),
     [
-      ...result.readingWarnings,
       ...(result.errors || []).map((e) => ({
         path: e.from || e.to,
         message: e.message || String(e),
@@ -1555,10 +1535,15 @@ async function indexTags() {
 async function scanAfterWrite(renames) {
   selected.clear();
   try {
-    await scan({ renames });
+    const ids = new Map(rows.map((row) => [row.path, row.localId]));
+    await scan({
+      renames: renames?.map((move) => ({
+        ...move,
+        localId: ids.get(move.from),
+      })),
+    });
     await background("localFilesChanged", {
       rootId: localFiles.getLibraryRootId(root),
-      files: plainRows(rows),
     });
   } catch (e) {
     displayError(e);
@@ -1595,9 +1580,10 @@ async function editAudio(items, info = {}) {
       const info = playable.get(row.path);
       return {
         ...row,
-        narrator: row.narrator || info?.track.narrator,
-        title: row.title || info?.edition.title,
-        author: row.author || info?.edition.author,
+        narrator:
+          row.bookFields?.narrator || row.narrator || info?.track.narrator,
+        title: row.bookFields?.title || row.title || info?.edition.title,
+        author: row.bookFields?.author || row.author || info?.edition.author,
       };
     });
   return openBatch(audioRows, rows, localRootId, root.name, {
@@ -1605,9 +1591,10 @@ async function editAudio(items, info = {}) {
     skipped: items.length - audioRows.length,
   });
 }
-async function editBook({ paths, title }) {
+async function editBook({ paths, title, mode }) {
   const byPath = new Map(rows.map((r) => [r.path, r]));
   const items = paths.map((path) => byPath.get(path));
+  if (mode === "rename" && items.every(Boolean)) return openRename(items);
   if (items.some((r) => r?.kind !== "audio"))
     throw Error(
       "Часть дорожек не найдена. Обновите полки и откройте книгу снова.",
@@ -1724,6 +1711,21 @@ const actions = {
   "dismiss-error": () => {
     $("local-error").hidden = true;
   },
+  "audio-groups": async () =>
+    openGroups({
+      pauseForEdit: shell?.pauseForEdit,
+      rootId: localRootId,
+      root,
+      rows,
+      editions: await listEditions({ rootId: localRootId }),
+      selectedPaths: selectedRows()
+        .filter((r) => r.kind === "audio")
+        .map((r) => r.path),
+      onDone: async () => {
+        selected.clear();
+        await scan();
+      },
+    }),
   "edit-selected": () => openMetadata(selectedRows()),
   "rename-selected": () => openRename(selectedRows()),
   "extract-selected": () => openArchive(selectedRows()),
@@ -1934,20 +1936,28 @@ async function init() {
 }
 if (shell)
   window.dowlitFiles = Object.freeze({
-    busy: () => !!operation || folderChanging || $("audio-batch-dialog").open,
+    writing: () => !!operation || folderChanging,
+    busy: () =>
+      !!operation || folderChanging || !!document.querySelector("dialog[open]"),
     editBook,
     root: () => localRootId,
     async resume() {
+      watcher.wake();
       await refreshDirectories();
       const id = localRootId;
       if (!id || operation || folderChanging) return;
-      const [status, index] = await Promise.all([
+      const [status, index, info] = await Promise.all([
         getCatalogStatus(id),
         db.get("meta", "local-index:" + id),
+        infoForRows(id),
       ]);
       if (id !== localRootId || operation || folderChanging) return;
       showOptions(status.options, status.warning);
       if (!index?.files || document.querySelector("dialog[open]")) return;
+      // A card edit can change search results and rename masks without
+      // touching any file timestamps.
+      for (const row of rows) row.bookFields = info.get(row.localId)?.fields;
+      renderFiles();
       // The cabinet can rescan this same folder while the editor is hidden.
       const byPath = new Map(rows.map((row) => [row.path, row]));
       const visibleFiles = index.files.filter(

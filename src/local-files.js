@@ -255,7 +255,7 @@ export function fileExtension(name) {
     ""
   );
 }
-function fileKind(extension) {
+export function fileKind(extension) {
   if (
     ["mp3", "m4b", "m4a", "mp4", "aac", "flac", "ogg", "opus", "wav"].includes(
       extension,
@@ -476,6 +476,7 @@ export function previewRenames(rows, template, overrides = {}) {
       year: fields.year || "",
       narrator: fields.narrator || row.narrator || "",
       composer: fields.composer || "",
+      ...row.bookFields,
       ...overrides,
     };
     try {
@@ -646,6 +647,8 @@ export async function writeFileSafely(
     if (existing && backup)
       backupInfo = await backupFile(root, path, existing, signal);
     if (!handle) handle = await freshFile(root, path);
+    const empty = existing ? null : await handle.getFile();
+    if (empty?.size) throw new Error("Файл уже существует: " + path);
     try {
       if (existing) {
         const current = await handle.getFile();
@@ -657,10 +660,13 @@ export async function writeFileSafely(
             "Файл изменился после создания резервной копии; повторите операцию",
           );
       }
-      await writeBlob(handle, blob, signal);
+      await writeBlob(handle, blob, signal, () =>
+        unchanged(root, path, handle, existing || empty),
+      );
       return { path, ...(backupInfo ? { backupPath: backupInfo.path } : {}) };
     } catch (error) {
-      if (!existing) await removePath(root, path).catch(() => {});
+      if (!existing)
+        await removePath(root, path, handle, empty).catch(() => {});
       throw error;
     }
   };
@@ -844,10 +850,10 @@ export function applyAudioBatch(root, plan, options = {}) {
 async function applyFilePlan(
   root,
   plan,
-  { onCheck, onProgress, signal },
+  { onCheck, onProgress, signal, alreadyLocked = false },
   audio,
 ) {
-  return withLibraryLock(root, async () => {
+  const action = async () => {
     const renamed = [],
       errors = [],
       successes = [];
@@ -958,5 +964,6 @@ async function applyFilePlan(
       }
     }
     return result;
-  });
+  };
+  return alreadyLocked ? action() : withLibraryLock(root, action);
 }

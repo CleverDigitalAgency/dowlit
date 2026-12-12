@@ -24,6 +24,8 @@
 | Поставить файлы в очередь и записать в выбранную папку | `queue.js`, `download-router.js`, `folder-downloads.js` |
 | Сканировать папку, записать теги или распаковать ZIP | `local.js`, `local-files.js`, `metadata-*.js`, `archive.js`, `postprocess.js` |
 | Рассчитать порядок, маски и теги аудиокниги, показать изменения и записать их | `audio-batch.js`, `audio-batch-ui.js`, `applyAudioBatch` в `local-files.js` |
+| Импортировать книги и обнаружить перемещение файла | `cabinet-import.js`, `import-files.js`, `folder-watch.js`, `file-identity.js`, `reader-store.js` |
+| Сохранить локальные сведения и сгруппировать главы | `book-info.js`, `cabinet-info.js`, `audio-groups.js` |
 | Связать дорожки с аудиоверсиями и воспроизвести их | `audio-index.js`, `audio-catalog.js`, `chapters.js`, `player-state.js`, `player.js`, `listening.js` |
 | Извлечь и отобразить текст, запомнить позицию и закладки | `reader-text.js`, `reader.js`, `reader-store.js` |
 | Сохранить переносимую библиотеку и создать снимок SQLite | `portable-store.js`, `cabinet-sqlite.js`, `cabinet-sql-worker.js` |

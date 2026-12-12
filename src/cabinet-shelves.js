@@ -3,9 +3,11 @@ export function shelvesFor(books, { audio, detailed, ratio, rows }) {
   const order = [...books].sort(
     (a, b) =>
       (b.lastPlayed || 0) - (a.lastPlayed || 0) ||
+      (b.addedAt || 0) - (a.addedAt || 0) ||
       (b.updatedAt || 0) - (a.updatedAt || 0) ||
       a.title.localeCompare(b.title, "ru", { numeric: true }),
   );
+  const firstUnplayed = order.findIndex((book) => !book.lastPlayed);
   const groups = [];
   let start = 0;
   while (start < order.length) {
@@ -22,7 +24,13 @@ export function shelvesFor(books, { audio, detailed, ratio, rows }) {
       spines > 1
         ? Math.min(1 + spines, Math.max(faces, Math.ceil(order.length / rows)))
         : fit;
-    const items = order.slice(start, start + count);
+    // Reserve a separate shelf for new arrivals when a collection already
+    // has reading or playback history. Never show a book twice.
+    const end =
+      recent && firstUnplayed > start
+        ? Math.min(start + count, firstUnplayed)
+        : start + count;
+    const items = order.slice(start, end);
     const label = !start
       ? recent
         ? audio
@@ -31,7 +39,9 @@ export function shelvesFor(books, { audio, detailed, ratio, rows }) {
         : "Недавно добавлены"
       : recent
         ? "Продолжить"
-        : "Коллекция";
+        : start === firstUnplayed
+          ? "Недавно добавлены"
+          : "Коллекция";
     groups.push({
       items,
       label,
@@ -82,6 +92,8 @@ export function matchingBooks(books, query, kind) {
         book.narrator,
         book.version,
         book.series,
+        book.genre,
+        book.seriesIndex,
         book.searchTags,
         book.paths?.join(" ") || book.path,
       ),

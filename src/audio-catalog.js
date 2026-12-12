@@ -1,6 +1,12 @@
 import { db } from "./db.js";
-import { getLibraryDirectoryById } from "./local-files.js";
-import { buildIndex } from "./audio-index.js";
+import {
+  getLibraryDirectoryById,
+  resolveFile,
+  withLibraryLock,
+} from "./local-files.js";
+import { buildIndex, regroupIndex } from "./audio-index.js";
+import { applyBookInfo } from "./book-info.js";
+import { normalizeProgress } from "./player-state.js";
 import {
   readCatalog,
   persistCatalog,
@@ -93,7 +99,190 @@ export async function listEditions({ rootId } = {}) {
       result.push(edition);
     }
   }
+  await applyBookInfo(result);
   return result;
+}
+
+// Split journals by stable track identity in one pass, including portions of
+// sessions spanning several books. Preserve other playheads as bookmarks on
+// a merge. The source records remain intact for a late player/device write.
+function regroupProgress(config, editions, sources) {
+  const byTrack = new Map();
+  const targets = editions.map((edition) => {
+    const target = {
+      edition,
+      states: new Set(),
+      bookmarks: [],
+      history: [],
+      order: [],
+      coverage: {},
+      durations: {},
+    };
+    for (const track of edition.tracks) byTrack.set(track.id, target);
+    return target;
+  });
+  for (const { edition, state } of sources) {
+    for (const { id } of edition.tracks) {
+      const group = byTrack.get(id);
+      if (!group) continue;
+      group.states.add(state);
+      group.coverage[id] = state.coverage[id];
+      group.durations[id] = state.durations[id];
+    }
+    for (const id of state.order) byTrack.get(id)?.order.push(id);
+    for (const mark of state.bookmarks)
+      byTrack.get(mark.trackId)?.bookmarks.push(mark);
+    for (const session of state.history) {
+      const parts = new Map();
+      for (const event of session.events) {
+        const group = byTrack.get(event.trackId);
+        if (!group) continue;
+        if (!parts.has(group)) parts.set(group, []);
+        parts.get(group).push(event);
+      }
+      for (const [group, events] of parts)
+        group.history.push({
+          ...session,
+          events,
+          run: session.run - state.run,
+        });
+    }
+  }
+  return targets
+    .filter((group) => group.states.size)
+    .map((group) => {
+      const { edition, history, coverage, bookmarks, order, durations } = group;
+      const states = [...group.states].sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      );
+      const [latest, ...others] = states.filter(
+        (s) => byTrack.get(s.trackId) === group,
+      );
+      for (const prior of others) {
+        if (!prior.updatedAt && !prior.position) continue;
+        bookmarks.push({
+          id: crypto.randomUUID(),
+          trackId: prior.trackId,
+          position: prior.position,
+          createdAt: prior.updatedAt,
+          note: "Место до объединения",
+        });
+      }
+      history.sort((a, b) => a.startedAt - b.startedAt);
+      const run = states.reduce((n, s) => Math.max(n, s.run), 1);
+      for (const session of history) session.run += run;
+      const last = history.at(-1),
+        event = last?.events.at(-1);
+      const crossed = event?.target && byTrack.get(event.target) !== group;
+      const fallback = event
+        ? {
+            trackId: crossed ? event.trackId : event.target || event.trackId,
+            position: crossed ? event.from : event.to,
+            updatedAt: last.endedAt,
+          }
+        : {};
+      const state = normalizeProgress(edition, {
+        ...(latest || fallback),
+        run,
+        speed: (latest || states[0]).speed,
+        order,
+        coverage,
+        durations,
+        history,
+        bookmarks: bookmarks.sort((a, b) => b.createdAt - a.createdAt),
+        completedAt:
+          states.every((s) => s.completedAt) &&
+          edition.tracks.every((t) => Object.hasOwn(coverage, t.id))
+            ? states[0].completedAt
+            : null,
+        completions: [...new Set(states.flatMap((s) => s.completions))].sort(
+          (a, b) => a - b,
+        ),
+      });
+      return {
+        key: progressKey(config.rootId, edition.id),
+        clock: tick(config.device),
+        dirty: true,
+        history: false,
+        state,
+      };
+    });
+}
+
+export async function regroupAudio(rootId, selected, options) {
+  const root = await getLibraryDirectoryById(rootId);
+  if (!root) throw new Error("Подключите папку и обновите список файлов.");
+  return withLibraryLock(root, async () => {
+    // The picker can remain open while other tabs rename or retag chapters.
+    // Check before taking the player lock so playback can keep saving.
+    for (const track of selected) {
+      const file = await resolveFile(root, track.path)
+        .then((h) => h.getFile())
+        .catch(() => null);
+      if (
+        !file ||
+        file.size !== track.size ||
+        file.lastModified !== track.lastModified
+      )
+        throw new Error(
+          "Аудиофайл изменился. Обновите список файлов перед группировкой.",
+        );
+    }
+    return registry(() =>
+      lock("dowlit-index:" + rootId, () =>
+        write(rootId, async () => {
+          const index = await get(indexKey(rootId)),
+            config = await get(configKey(rootId));
+          if (!index || !config)
+            throw new Error("Подключите папку и обновите список файлов.");
+          const { affected, editions } = await regroupIndex(
+            index,
+            selected,
+            options,
+          );
+          const portable = config.options.portable && !config.blocked;
+          const stale =
+            "На другом устройстве появились изменения. Обновите список файлов перед группировкой.";
+          if (
+            portable &&
+            (await readCatalog(root))?.revision !== config.revision
+          )
+            throw new Error(stale);
+          const sources = [];
+          for (const edition of affected) {
+            const record = await get(progressKey(rootId, edition.id));
+            if (record?.alternatives?.length)
+              throw new Error(
+                "Сначала выберите позицию для книги «" +
+                  edition.title +
+                  "» в плеере.",
+              );
+            if (portable) {
+              const remote = await readPositions(
+                root,
+                config.libraryId,
+                edition,
+              );
+              if (remote.some((r) => !record || !covers(record.clock, r.clock)))
+                throw new Error(stale);
+            }
+            if (record)
+              sources.push({
+                edition,
+                state: normalizeProgress(edition, record.state),
+              });
+          }
+          // One transaction for all books. The caller's rescan persists the new
+          // catalog and dirty positions under the existing portability preferences.
+          await db.putMany("meta", [
+            index,
+            ...regroupProgress(config, editions, sources),
+          ]);
+          broadcast("catalogChanged", rootId);
+        }),
+      ),
+    );
+  });
 }
 const snapshot = ({ clock, state, history }) => ({ clock, state, history });
 
@@ -267,8 +456,17 @@ export async function indexLibrary(
         (file) => file.localRootId === rootId && file.presence === "present",
       );
       const source = fromDisk ? disk : cached;
+      const known = new Map(source?.unavailable);
+      if (source?.editions) {
+        const byId = new Map(source.files.map((file) => [file.trackId, file]));
+        for (const book of source.editions)
+          for (const track of book.tracks)
+            if (track.localId && byId.has(track.id))
+              known.set(track.localId, byId.get(track.id));
+      }
       const index = await buildIndex(root, rows, {
         previous: [...(source?.absent || []), ...(source?.files || [])],
+        known,
         trustCache: !fromDisk,
         saved,
         signal,

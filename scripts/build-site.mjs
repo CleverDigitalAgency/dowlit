@@ -58,6 +58,7 @@ const format = (value) =>
     .replace(/\x60([^\x60]+)\x60/g, "<code>$1</code>")
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
 const anchors = new Map([
+  ["Свои книги без ЛитРес", "local"],
   ["Скачивание и форматы", "download"],
   ["Имена, теги и архивы", "organize"],
   ["Плеер и клавиши", "player"],

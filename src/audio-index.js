@@ -138,6 +138,9 @@ function tagsOf(fields) {
     title: text(fields.title),
     artist: text(fields.albumArtist || fields.artist),
     narrator: tagLabel(fields.narrator),
+    genre: tagLabel(fields.genre),
+    series: tagLabel(fields.series),
+    seriesIndex: tagLabel(fields.seriesIndex),
     // Older releases used composer for the reader. Keep it searchable
     // without crediting a composer as the actual narrator.
     searchTags: terms(
@@ -198,7 +201,7 @@ function coverFor(file, covers) {
     path = dirname(path);
   }
 }
-function editionsOf(files, rootName, links) {
+function editionsOf(files, rootName, links, rows) {
   const groups = new Map(),
     covers = new Map();
   for (const file of files) {
@@ -240,6 +243,7 @@ function editionsOf(files, rootName, links) {
       for (const value of tags) if (value) search.add(value);
       return {
         id: f.trackId,
+        localId: rows.get(f.path)?.localId,
         path: f.path,
         name: basename(f.path),
         size: f.size,
@@ -253,23 +257,33 @@ function editionsOf(files, rootName, links) {
     // A chapter title is not a book title for a multi-track edition.
     // Keep the source of the title so the cabinet can still prefer a linked
     // download over a directory or filename fallback.
+    const manualTitle = tagLabel(head.manualTitle);
     const metadataTitle =
+      manualTitle ||
       head.tags.album ||
       (tracks.length === 1 ? head.tags.title : "") ||
       head.title;
     return {
       id,
       bookId: head.bookId || head.localBookId,
+      manualTitle,
       metadataTitle,
       title:
         metadataTitle ||
         parent ||
         (tracks.length === 1 ? tracks[0].title : basename(dir) || rootName),
       author: head.tags.artist || head.author,
+      genre: tagLabel(head.tags.genre),
+      series: tagLabel(head.tags.series),
+      seriesIndex: tagLabel(head.tags.seriesIndex),
       narrator: narratorList(tracks.map((track) => track.narrator)),
       searchTags: [...search].join(" "),
       embeddedCover: files.find((f) => f.hasCover)?.path || "",
-      version: labels.get(head.format) || head.format.toUpperCase(),
+      version: [
+        ...new Set(
+          files.map((f) => labels.get(f.format) || f.format.toUpperCase()),
+        ),
+      ].join(" · "),
       coverPath: coverFor(head, covers),
       tracks,
     };
@@ -281,20 +295,35 @@ function editionsOf(files, rootName, links) {
 export async function buildIndex(
   root,
   rows,
-  { previous = [], saved = [], renames = [], signal, trustCache = false } = {},
+  {
+    previous = [],
+    saved = [],
+    renames = [],
+    signal,
+    trustCache = false,
+    known = new Map(),
+  } = {},
 ) {
   // A completed batch can change tags (and therefore both size and hash)
   // while moving a track. Apply the explicit mapping *after* indexing old
   // paths: even a scan between the write and its acknowledgement may have
   // assigned a temporary identity to the destination. A same-path edit is
   // also authoritative, including on disks with coarse modification times.
-  const edited = new Set(renames.map(({ to }) => to));
+  const edited = new Set(
+    renames.filter((r) => !r.external).map(({ to }) => to),
+  );
   const byPath = new Map(previous.map((f) => [f.path, f]));
-  for (const { from, to } of renames) {
-    const prior = byPath.get(from);
-    if (!prior || from === to) continue;
-    byPath.delete(from);
-    byPath.set(to, prior);
+  // Snapshot all sources before writing destinations, including A ↔ B swaps.
+  const moves = renames
+    .filter(({ from, to }) => from !== to && byPath.has(from))
+    .map(({ from, to }) => ({ from, to, prior: byPath.get(from) }));
+  for (const { from } of moves) byPath.delete(from);
+  for (const { to, prior } of moves) byPath.set(to, prior);
+  // A displaced recording may return after a different file has occupied
+  // its old path. A confirmed profile identity is stronger than a path hint.
+  for (const row of rows) {
+    const prior = known.get(row.localId);
+    if (prior) byPath.set(row.path, prior);
   }
   const downloads = new Map(saved.map((f) => [f.localPath, f]));
   const inputs = new Map(rows.map((f) => [f.path, f]));
@@ -315,14 +344,15 @@ export async function buildIndex(
     }
   }
   const files = [];
-  const missing = new Map(),
-    added = new Map();
+  const previousSamples = new Map(),
+    samples = new Map();
   function unique(map, key, value) {
     map.set(key, map.has(key) ? null : value);
   }
-  for (const [path, old] of byPath)
-    if (!inputs.has(path) && old.sample) unique(missing, old.sample, old);
-  const groups = new Map();
+  for (const old of previous)
+    if (old.sample) unique(previousSamples, old.sample, old);
+  const groups = new Map(),
+    books = new Map();
   for (const [path, row] of inputs) {
     signal?.throwIfAborted();
     // Some native filenames can't be addressed portably. Keep those visible
@@ -332,8 +362,18 @@ export async function buildIndex(
     } catch {
       continue;
     }
-    const old = byPath.get(path),
-      download = downloads.get(path);
+    let old = byPath.get(path);
+    const download = downloads.get(path);
+    if (
+      row.fingerprint &&
+      old?.fingerprint &&
+      old.fingerprint !== row.fingerprint &&
+      !edited.has(path) &&
+      !old.bookId
+    ) {
+      byPath.delete(path);
+      old = null;
+    }
     const file = {
       path,
       size: row.size,
@@ -351,12 +391,14 @@ export async function buildIndex(
       ),
     };
     if (file.kind === "audio") {
+      if (row.fingerprint) file.fingerprint = row.fingerprint;
       file.narrator = tagLabel(row.narrator);
       file.series = terms([tagLabel(row.series), tagLabel(row.seriesIndex)]);
       if (
         trustCache &&
         !edited.has(path) &&
         typeof old?.tags?.narrator === "string" &&
+        typeof old.tags.genre === "string" &&
         typeof old.tags.searchTags === "string" &&
         old.size === row.size &&
         old.lastModified === row.lastModified
@@ -379,7 +421,8 @@ export async function buildIndex(
         old?.trackId &&
         old.extension === file.extension &&
         (edited.has(path) ||
-          (old.relocated === true && file.sample === old.sample))
+          ((old.relocated === true || old.path !== path) &&
+            file.sample === old.sample))
       ) {
         if (old.path !== path || old.relocated === true) {
           file.relocated = true;
@@ -398,17 +441,44 @@ export async function buildIndex(
         }
         file.fileKey ||= old.fileKey;
       }
-      if (!old) unique(added, file.sample, file);
+      unique(samples, file.sample, file);
     }
     files.push(file);
   }
+  const reserved = new Set(files.map((file) => byPath.get(file.path)?.trackId));
   const ids = new Set(),
-    editionIds = new Set();
+    bookIds = new Set(previous.map((file) => file.localBookId)),
+    editionIds = new Set(previous.map((file) => file.editionId));
   for (const file of files) {
     if (file.kind !== "audio") continue;
+    const match = samples.get(file.sample) && previousSamples.get(file.sample);
     const old =
       byPath.get(file.path) ||
-      (added.get(file.sample) && missing.get(file.sample));
+      (match &&
+        !reserved.has(match.trackId) &&
+        !inputs.has(match.path) &&
+        (!file.fingerprint ||
+          !match.fingerprint ||
+          file.fingerprint === match.fingerprint) &&
+        match);
+    if (
+      old &&
+      !old.bookId &&
+      !edited.has(file.path) &&
+      old.sample !== file.sample
+    )
+      continue;
+    // A local title is attached to the recording, never to an inferred
+    // numeric folder name (e.g. a new folder called "Collection [2025]").
+    if (
+      old?.manualTitle &&
+      !downloads.has(file.path) &&
+      !old.bookId &&
+      (edited.has(file.path) || old.sample === file.sample)
+    ) {
+      file.bookId = "";
+      file.manualTitle = tagLabel(old.manualTitle);
+    }
     if (
       !old?.trackId ||
       old.extension !== file.extension ||
@@ -430,25 +500,38 @@ export async function buildIndex(
     file.localBookId = old.localBookId;
     ids.add(file.trackId);
     editionIds.add(file.editionId);
-    groups.set(groupOf(file).key, file);
+    if (!file.manualTitle) {
+      const group = groupOf(file);
+      groups.set(group.key, file);
+      books.set(group.book, file.localBookId);
+    }
   }
   for (const file of files) {
     signal?.throwIfAborted();
     if (file.kind !== "audio" || file.trackId) continue;
     const group = groupOf(file),
       peer = groups.get(group.key);
+    const localId = inputs.get(file.path).localId;
     file.editionId =
-      peer?.editionId || (await identity(["edition", group.key]));
+      peer?.editionId ||
+      (await identity(["edition", group.key, localId || file.sample]));
     file.localBookId =
-      peer?.localBookId || "local:" + (await identity(["book", group.book]));
+      books.get(group.book) ||
+      "local:" + (await identity(["book", group.book]));
     // The previous directory/album can be reused for a different book.
     // Never attach its new tracks to a relocated book's saved progress.
     if (!peer && editionIds.has(file.editionId)) {
       file.editionId = await identity(crypto.randomUUID());
-      file.localBookId = "local:" + file.editionId;
     }
+    if (!books.has(group.book) && bookIds.has(file.localBookId))
+      file.localBookId = "local:" + file.editionId;
+    books.set(group.book, file.localBookId);
     editionIds.add(file.editionId);
-    file.trackId = await identity(["track", file.path, file.sample]);
+    file.trackId = await identity([
+      "track",
+      file.path,
+      file.fingerprint || file.sample,
+    ]);
     if (ids.has(file.trackId))
       file.trackId = await identity(crypto.randomUUID());
     ids.add(file.trackId);
@@ -459,16 +542,137 @@ export async function buildIndex(
   const absent = previous
     .filter((f) => f.trackId && !ids.has(f.trackId) && !inputs.has(f.path))
     .slice(-5000);
+  // Portable catalog paths must be unique. Keep displaced identities in the
+  // profile only, including those whose former path is already in use.
+  const unavailable = [...known]
+    .filter(([, f]) => {
+      if (ids.has(f.trackId)) return false;
+      // Another tab may have assigned a provisional ID while an editor
+      // finished writing the new tags. The acknowledged copy is present.
+      const current = inputs.get(f.path);
+      return !(
+        edited.has(f.path) &&
+        current?.fingerprint &&
+        current.fingerprint === f.fingerprint &&
+        current.lastModified === f.lastModified
+      );
+    })
+    .slice(-5000);
   const links = await linkedBooks(
     saved.filter((file) => inputs.get(file.localPath)?.kind === "audio"),
   );
-  const editions = editionsOf(files, root.name, links);
+  const editions = editionsOf(files, root.name, links, inputs);
   const active = new Map(editions.map((e) => [e.id, e]));
-  for (const file of absent) {
+  const missingTracks = new Map(absent.map((f) => [f.trackId, f]));
+  for (const [, file] of unavailable) missingTracks.set(file.trackId, file);
+  for (const file of missingTracks.values()) {
     const edition = active.get(file.editionId);
     if (!edition) continue;
     edition.missingTracks ||= [];
     edition.missingTracks.push({ id: file.trackId, name: basename(file.path) });
   }
-  return { files, absent, editions };
+  return { files, absent, editions, unavailable };
+}
+
+// The preview and the commit use the same grouping rules. These are logical
+// books only. No media file or embedded tag is modified.
+export function groupTracks(tracks, mode, title, rootName) {
+  const groups = new Map();
+  for (const track of tracks) {
+    const dir = dirname(track.path);
+    const key = mode === "files" ? track.id : mode === "folders" ? dir : "";
+    if (!groups.has(key)) {
+      const name =
+        mode === "files"
+          ? track.title || basename(track.path)
+          : mode === "folders"
+            ? basename(dir) || rootName
+            : title;
+      groups.set(key, { title: tagLabel(name), tracks: [] });
+    }
+    groups.get(key).tracks.push(track);
+  }
+  return [...groups.values()];
+}
+
+// Work on the private IndexedDB snapshot. Give every changed membership a
+// fresh ID so that a late write from an old player tab or portable device
+// cannot undo the move. A title-only change needs no progress migration.
+export async function regroupIndex(index, selected, { mode, title }) {
+  if (!selected.length || !["named", "files", "folders"].includes(mode))
+    throw new Error("Выберите аудиофайлы и способ группировки.");
+  const picked = new Map(selected.map((t) => [t.id, t]));
+  const files = new Map(
+    index.files.filter((f) => f.kind === "audio").map((f) => [f.trackId, f]),
+  );
+  const affected = index.editions.filter((e) =>
+    e.tracks.some((t) => picked.has(t.id)),
+  );
+  const sources = new Map(affected.map((e) => [e.id, e]));
+  const tracks = new Map();
+  const remaining = [];
+  const stale =
+    "Состав библиотеки изменился. Обновите список файлов и выберите главы заново.";
+  for (const edition of affected) {
+    if (edition.missingTracks?.length)
+      throw new Error(
+        "В книге «" +
+          edition.title +
+          "» есть пропавшие главы. Сначала верните их в папку.",
+      );
+    const rest = [];
+    for (const track of edition.tracks) {
+      const file = files.get(track.id),
+        pick = picked.get(track.id);
+      if (
+        !file ||
+        file.editionId !== edition.id ||
+        (pick && (pick.path !== track.path || pick.editionId !== edition.id))
+      )
+        throw new Error(stale);
+      if (file.bookId || file.fileKey)
+        throw new Error(
+          "Можно объединять только локальные файлы без привязки к ЛитРес.",
+        );
+      tracks.set(track.id, track);
+      if (!pick) rest.push(track);
+    }
+    if (rest.length) remaining.push({ title: edition.title, tracks: rest });
+  }
+  if (
+    selected.length !== picked.size ||
+    selected.some((t) => !tracks.has(t.id))
+  )
+    throw new Error(stale);
+  const groups = groupTracks(
+    selected.map((t) => tracks.get(t.id)),
+    mode,
+    title,
+    index.rootName,
+  );
+  for (const group of [...groups, ...remaining]) {
+    if (!group.title) throw new Error("Укажите название аудиокниги.");
+    const members = group.tracks.map((t) => files.get(t.id));
+    const first = members[0],
+      old = sources.get(first.editionId);
+    const same =
+      members.length === old.tracks.length &&
+      members.every((f) => f.editionId === old.id);
+    const id = same ? old.id : await identity(crypto.randomUUID());
+    for (const file of members) {
+      file.manualTitle = group.title;
+      file.editionId = id;
+      if (!same) file.localBookId = "local:" + id;
+    }
+  }
+  const records = index.files.filter(
+    (f) => f.kind !== "audio" || tracks.has(f.trackId),
+  );
+  const rows = new Map([...tracks.values()].map((t) => [t.path, t]));
+  const editions = editionsOf(records, index.rootName, new Map(), rows);
+  index.editions = [
+    ...index.editions.filter((e) => !sources.has(e.id)),
+    ...editions,
+  ];
+  return { affected, editions: editions.filter((e) => !sources.has(e.id)) };
 }

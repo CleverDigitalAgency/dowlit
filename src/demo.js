@@ -249,7 +249,7 @@ export function createDemoState() {
       error: null,
     },
     stats: { total: 12, downloaded: 3, new: 3, active: 2, failed: 1 },
-    version: "1.5.0",
+    version: "1.6.0",
     jobs: [
       {
         id: "demo-1",

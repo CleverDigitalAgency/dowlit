@@ -1,0 +1,202 @@
+#audio-groups-dialog {
+  --ag-detail: color-mix(in srgb, var(--ink) 60%, var(--muted));
+  padding: 0;
+  width: min(900px, calc(100vw - 32px));
+  height: min(690px, calc(100dvh - 38px));
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+  background: var(--white);
+  font-size: 13px;
+}
+#audio-groups-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+#audio-groups-dialog :is(header, footer) {
+  padding: 17px 24px;
+  flex: none;
+}
+#audio-groups-dialog header {
+  border-bottom: 1px solid var(--border);
+}
+#audio-groups-dialog h2 {
+  font:
+    normal 26px/1.2 Georgia,
+    serif;
+  margin: 0;
+  letter-spacing: -0.5px;
+}
+#audio-groups-dialog p {
+  font-size: 12px;
+  color: var(--ag-detail);
+  margin: 5px 0 0;
+}
+#audio-groups-dialog footer,
+.ag-toolbar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+#audio-groups-dialog footer {
+  border-top: 1px solid var(--border);
+}
+#audio-groups-dialog footer > div {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+#audio-groups-dialog #ag-error {
+  color: var(--danger);
+}
+#ag-error:empty {
+  display: none;
+}
+.ag-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(290px, 1fr);
+}
+.ag-library,
+.ag-options {
+  min-height: 0;
+  padding: 20px 24px;
+}
+.ag-library {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ag-options {
+  overflow-y: auto;
+  background: var(--paper);
+  border-left: 1px solid var(--border);
+}
+.ag-options fieldset {
+  border: 0;
+  display: grid;
+  gap: 13px;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.ag-options legend {
+  font-weight: 650;
+  font-size: 15px;
+  padding: 0 0 14px;
+}
+.ag-main label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.ag-main input:is([type="checkbox"], [type="radio"]) {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  cursor: pointer;
+  accent-color: var(--green);
+}
+.ag-main .ag-name {
+  display: block;
+  padding-left: 26px;
+  margin-top: -5px;
+  color: var(--ag-detail);
+  font-size: 12px;
+}
+#ag-title,
+#ag-search {
+  width: 100%;
+  color: var(--ink);
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 13px;
+}
+#ag-title {
+  margin-top: 4px;
+}
+#ag-title:disabled {
+  opacity: 0.5;
+}
+#ag-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+#ag-list h3 {
+  font-weight: 640;
+  font-size: 13px;
+  margin: 12px 0 5px;
+}
+#ag-list label {
+  padding: 8px;
+  border-radius: 7px;
+}
+#ag-list label:hover,
+#ag-list label:has(:checked) {
+  background: var(--soft);
+}
+#ag-list small {
+  color: var(--ag-detail);
+  display: block;
+  font-size: 11px;
+}
+#ag-list strong {
+  font-weight: 450;
+}
+.ag-result {
+  margin: 20px 0 12px;
+  padding: 13px;
+  background: var(--soft);
+  border-radius: 10px;
+  color: var(--green);
+}
+#ag-preview > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+#ag-preview b {
+  white-space: nowrap;
+}
+@media (max-width: 690px), (max-height: 440px) {
+  .ag-main {
+    display: block;
+    overflow-y: auto;
+  }
+  .ag-library,
+  .ag-options {
+    padding: 14px;
+  }
+  .ag-library {
+    height: 280px;
+  }
+  .ag-options {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  #audio-groups-dialog :is(header, footer) {
+    padding: 10px 14px;
+  }
+  #audio-groups-dialog h2 {
+    font-size: 21px;
+  }
+  #audio-groups-dialog footer {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  #audio-groups-dialog footer > div {
+    flex-basis: 100%;
+  }
+  #audio-groups-dialog header p {
+    display: none;
+  }
+}

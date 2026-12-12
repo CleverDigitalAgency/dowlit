@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Dowlit — домашняя библиотека</title>
     <link rel="stylesheet" href="cabinet.css" />
+    <link rel="stylesheet" href="cabinet-tools.css" />
+    <link rel="stylesheet" href="cabinet-import.css" />
   </head>
   <body>
     <main class="dl-room" data-layout="study" data-section="cabinet">
@@ -34,6 +36,14 @@
         <div class="tools">
           <button class="back" data-do="back" hidden>
             <i data-glyph="ArrowLeft"></i>К обзору
+          </button>
+          <button
+            class="add-books"
+            data-do="import"
+            title="Добавить книги или папку"
+            aria-label="Добавить книги"
+          >
+            <i data-glyph="Plus"></i><span>Добавить книги</span>
           </button>
           <button
             data-do="search"
@@ -66,6 +76,9 @@
         </div>
         <div role="status" class="roomNote" hidden></div>
       </header>
+      <div class="drop-books" hidden>
+        <strong>Добавить в библиотеку</strong><span></span>
+      </div>
       <div class="stage">
         <section
           class="cabinet texts"

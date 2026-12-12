@@ -274,9 +274,9 @@ async function open(requestPermission = false) {
     if (!root) throw new Error("Подключите папку с книгой в кабинете.");
     const file = await (await resolveFile(root, path)).getFile();
     directory = root;
-    const [loaded, { record: previous, warning }] = await Promise.all([
+    const [loaded, { record: previous, warning, localId }] = await Promise.all([
       readBook(file),
-      loadReading(rootId, root, path),
+      loadReading(rootId, root, path, { snapshot: file }),
     ]);
     const text = document.createDocumentFragment();
     for (const { heading, text: value } of loaded.blocks) {
@@ -287,11 +287,16 @@ async function open(requestPermission = false) {
     pages.replaceChildren(text);
     $("state").hidden = true;
     pages.hidden = false;
-    $("title").textContent = $("title").title = loaded.title;
-    document.title = loaded.title + " · Dowlit";
+    const card =
+      localId && (await db.get("meta", "book-info:" + rootId + ":" + localId));
+    const title = card?.fields?.title || loaded.title;
+    $("title").textContent = $("title").title = title;
+    document.title = title + " · Dowlit";
     book = loaded;
     record = {
       key,
+      localId,
+      readingId: previous?.readingId,
       title: loaded.title,
       bookmarks: previous?.bookmarks || [],
       history: [Date.now(), ...(previous?.history || [])].slice(0, 100),

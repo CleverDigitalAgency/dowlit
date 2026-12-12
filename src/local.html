@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="folder-address.css" />
     <link rel="stylesheet" href="listening.css" />
     <link rel="stylesheet" href="audio-batch.css" />
+    <link rel="stylesheet" href="audio-groups.css" />
   </head>
   <body>
     <a class="skip-link" href="#main">Перейти к файлам</a>
@@ -26,7 +27,7 @@
           <span class="brand-mark" aria-hidden="true">d<span>↓</span></span>
           <span class="brand-name">dowlit</span>
           <span class="version" id="app-version" title="Версия расширения"
-            >1.5.0</span
+            >1.6.0</span
           >
         </a>
         <nav>
@@ -268,6 +269,15 @@
             <div class="local-action-bar">
               <span id="local-visible-count">0 файлов</span>
               <div>
+                <button
+                  id="audio-groups"
+                  class="button button-outline button-small"
+                  data-action="audio-groups"
+                  title="Объединить или разделить дорожки аудиокниг"
+                  disabled
+                >
+                  <span data-icon="library"></span>Группировка
+                </button>
                 <button
                   id="audio-batch"
                   class="button button-primary button-small"

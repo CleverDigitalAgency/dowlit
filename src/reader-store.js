@@ -3,6 +3,9 @@ import { db } from "./db.js";
 import { fileExtension, validateRelativePath } from "./local-files.js";
 
 const id = (rootId, path = "") => "reading:" + rootId + ":" + path;
+const detached = (rootId, localId) =>
+  "detached-reading:" + rootId + ":" + localId;
+const inventory = (rootId) => get("file-identity:" + rootId);
 const get = (key) => db.get("meta", key);
 const config = (rootId) => get("audio-config:" + rootId);
 const put = (row) => db.put("meta", row);
@@ -28,11 +31,11 @@ const coordinated = (rootId, fn) =>
       return fn(await config(rootId));
     }),
   );
-async function filename(path) {
+async function filename(path, fingerprint = "") {
   validateRelativePath(path);
   const data = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(path),
+    new TextEncoder().encode(fingerprint ? path + "\0" + fingerprint : path),
   );
   return (
     Array.from(new Uint8Array(data), (b) =>
@@ -85,7 +88,14 @@ function checked(value) {
       typeof readingId === "string" &&
         /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(readingId),
     );
+  const fingerprint = value.fingerprint;
+  if (fingerprint !== undefined)
+    check(
+      typeof fingerprint === "string" &&
+        /^d1:\d{1,16}:[0-9a-f]{64}$/.test(fingerprint),
+    );
   return {
+    ...(fingerprint ? { fingerprint } : {}),
     ...(readingId ? { readingId } : {}),
     ...locationOf(value),
     title: value.title,
@@ -130,14 +140,43 @@ async function write(root, name, libraryId, path, record, share) {
   const dir = await folder(root, true);
   await writeManagedFile(dir, name, blob);
 }
-async function exchange(rootId, root, path, cfg, local) {
-  if (!cfg?.options?.portable) return { record: local };
+function owner(file) {
+  return file?.localId
+    ? {
+        localId: file.localId,
+        fingerprint: file.fingerprint || undefined,
+        reused: !!file.reused,
+      }
+    : {};
+}
+async function exchange(rootId, root, path, cfg, local, file, staging = false) {
+  if (!cfg?.options?.portable)
+    return { record: local && file ? { ...local, ...owner(file) } : local };
   try {
     check(!cfg.blocked && typeof cfg.libraryId === "string" && !!cfg.libraryId);
-    const name = await filename(path),
-      share = !!cfg.options.history;
-    const remote = await read(await folder(root), name, cfg.libraryId, path);
+    const share = !!cfg.options.history;
+    const dir = await folder(root);
+    let name = await filename(path);
+    let remote = await read(dir, name, cfg.libraryId, path);
+    const sameReading =
+      local?.readingId && remote?.readingId === local.readingId;
+    // Path-based snapshots outlive a move. If the name is reused by a
+    // different book, leave the backup untouched. Both profiles can derive
+    // the alternate filename without sharing browser-local IDs.
+    const mismatch =
+      remote?.fingerprint && remote.fingerprint !== file?.fingerprint;
+    if (file?.fingerprint && !sameReading && (!remote || mismatch)) {
+      const alternate = await filename(path, file.fingerprint);
+      const other = await read(dir, alternate, cfg.libraryId, path);
+      if (other || mismatch) {
+        check(!other || other.fingerprint === file.fingerprint);
+        name = alternate;
+        remote = other;
+      }
+    } else if (remote && !sameReading) check(!file?.reused);
     if (!remote && !local) return {};
+    if (remote?.readingId && local?.readingId)
+      check(remote.readingId === local.readingId);
     const history = local?.history || [];
     const merged = share
       ? [...new Set([...history, ...(remote?.history || [])])]
@@ -149,13 +188,16 @@ async function exchange(rootId, root, path, cfg, local) {
     const newer = remote && (!local || remote.updatedAt > local.updatedAt);
     const record = {
       ...(newer ? remote : local),
+      ...owner(file),
       key: id(rootId, path),
       history: merged,
     };
+    if (staging) return { record };
     if (newer || JSON.stringify(merged) !== JSON.stringify(history))
       await put(record);
     if (
       !remote ||
+      (record.fingerprint && record.fingerprint !== remote.fingerprint) ||
       record.updatedAt > remote.updatedAt ||
       (share && JSON.stringify(merged) !== JSON.stringify(remote.history))
     ) {
@@ -167,25 +209,177 @@ async function exchange(rootId, root, path, cfg, local) {
     return { record: local, warning };
   }
 }
-export function loadReading(rootId, root, path) {
-  return coordinated(rootId, async (cfg) =>
-    exchange(rootId, root, path, cfg, await get(id(rootId, path))),
-  );
+export function loadReading(rootId, root, path, { snapshot, scanned } = {}) {
+  return coordinated(rootId, async (cfg) => {
+    const catalog = scanned?.localId ? null : await inventory(rootId);
+    const file = catalog
+      ? catalog.files.find((item) => item.path === path)
+      : scanned;
+    // A filesystem change can precede the next automatic scan. Do not open
+    // the replacement with the former owner's position or save token.
+    if (
+      catalog &&
+      snapshot &&
+      (!file ||
+        snapshot.size !== file.size ||
+        snapshot.lastModified !== file.lastModified)
+    )
+      throw new Error("Файл изменился. Обновите папку и откройте книгу снова.");
+    if (catalog && !file) return {};
+    const result = await exchange(
+      rootId,
+      root,
+      path,
+      cfg,
+      await get(id(rootId, path)),
+      file,
+    );
+    return { ...result, localId: file?.localId };
+  });
 }
 export async function saveReading(rootId, root, path, value) {
-  const key = id(rootId, path),
-    record = { ...checked(value), key };
+  const record = checked(value);
+  const localId = value.localId;
   const result = await coordinated(rootId, async (cfg) => {
-    const previous = await get(key);
+    // A reader tab can stay open during a move or replacement. The original
+    // file's identity, not the original tab URL, owns every subsequent save.
+    let key = id(rootId, path);
+    let previous = await get(key);
+    let file = previous;
+    let missing = false;
+    if (!localId || localId !== previous?.localId) {
+      const catalog = await inventory(rootId);
+      if (!catalog && localId)
+        throw new Error("Книга больше не найдена в этой папке.");
+      if (catalog) {
+        file = catalog.files.find((item) =>
+          localId ? item.localId === localId : item.path === path,
+        );
+        if (!file && localId) {
+          file = catalog.missing.find((item) => item.localId === localId);
+          missing = true;
+        }
+        if (!file) throw new Error("Книга больше не найдена в этой папке.");
+        path = file.path;
+        key = missing ? detached(rootId, file.localId) : id(rootId, path);
+        previous = await get(key);
+      }
+    }
     if (previous?.updatedAt > record.updatedAt) return { record: previous };
-    record.readingId = previous?.readingId || crypto.randomUUID();
+    if (
+      record.readingId &&
+      previous?.readingId &&
+      previous.readingId !== record.readingId
+    )
+      return { record: previous, warning };
+    Object.assign(record, owner(file), {
+      key,
+      readingId: previous?.readingId || record.readingId || crypto.randomUUID(),
+    });
     await put(record);
-    return exchange(rootId, root, path, cfg, record);
+    return missing
+      ? { record }
+      : exchange(rootId, root, path, cfg, record, file);
   });
   globalThis.chrome?.runtime
     ?.sendMessage({ event: "readingChanged", rootId })
     .catch(() => {});
   return result;
+}
+// Publish ownership, moves, swaps and detachments in a single transaction.
+// An absent book keeps a private record until an unambiguous match returns.
+// Read the last portable snapshot before committing. syncReading publishes the
+// new paths afterwards, leaving the old snapshots intact as backups.
+export async function commitFileIdentities(
+  rootId,
+  root,
+  previous,
+  next,
+  signal,
+) {
+  const byPath = new Map(next.files.map((file) => [file.path, file]));
+  const live = new Set(next.files.map((file) => file.localId));
+  const moved = previous.files.filter(
+    (before) =>
+      readable.test(before.path) &&
+      (before.localId !== byPath.get(before.path)?.localId ||
+        before.fingerprint !== byPath.get(before.path)?.fingerprint),
+  );
+  const restored = previous.missing.filter(
+    (before) => readable.test(before.path) && live.has(before.localId),
+  );
+  const oldPaths = new Set(moved.map((file) => file.path));
+  const oldIds = new Set([...moved, ...restored].map((file) => file.localId));
+  return coordinated(rootId, async (cfg) => {
+    const sources = new Map();
+    const remove = [];
+    const writes = [next];
+    let problem;
+    for (const file of [...moved, ...restored]) {
+      signal?.throwIfAborted();
+      const key =
+        file.missingSince !== undefined
+          ? detached(rootId, file.localId)
+          : id(rootId, file.path);
+      let record = await get(key);
+      if (file.missingSince === undefined && cfg?.options?.portable) {
+        const result = await exchange(
+          rootId,
+          root,
+          file.path,
+          cfg,
+          record,
+          file,
+          true,
+        );
+        record = result.record;
+        problem ||= result.warning;
+      }
+      if (!record) continue;
+      remove.push(key);
+      if (live.has(file.localId)) sources.set(file.localId, record);
+      else
+        writes.push({
+          ...record,
+          ...owner(file),
+          key: detached(rootId, file.localId),
+        });
+    }
+    for (const file of next.files) {
+      if (!oldIds.has(file.localId)) continue;
+      signal?.throwIfAborted();
+      const key = id(rootId, file.path);
+      let record = sources.get(file.localId);
+      const target = oldPaths.has(file.path) ? null : await get(key);
+      if (target) {
+        if (
+          target.localId === file.localId ||
+          (target.readingId && target.readingId === record?.readingId)
+        ) {
+          if (!record || target.updatedAt > record.updatedAt) record = target;
+        } else {
+          // An unrelated, pre-index reading must also survive a collision.
+          writes.push({
+            ...target,
+            key: detached(rootId, crypto.randomUUID()),
+          });
+          remove.push(key);
+          problem =
+            "У нового пути уже была другая запись чтения. Она сохранена отдельно.";
+        }
+      }
+      if (record)
+        writes.push({
+          ...record,
+          ...owner(file),
+          key,
+          readingId: record.readingId || crypto.randomUUID(),
+        });
+    }
+    signal?.throwIfAborted();
+    await db.putMany("meta", writes, remove);
+    return problem;
+  });
 }
 // Only process the successful, non-cyclic moves from applyRenames. Each
 // format keeps its own position. Old portable files can be backups on shared
@@ -240,6 +434,7 @@ export async function moveReading(rootId, root, renames) {
           }
         }
         record.key = after;
+        if (source.record.localId) record.localId = source.record.localId;
         record.readingId ||= crypto.randomUUID();
         await put(record);
         const result = await exchange(rootId, root, to, cfg, record);
@@ -277,13 +472,24 @@ export async function syncReading(rootId, root, files) {
     return { warning };
   }
   if (!names.size && !local.size) return {};
+  const indexed = await inventory(rootId);
+  const owners = new Map(indexed?.files.map((file) => [file.path, file]));
   let problem;
   for (const file of files) {
     const path = typeof file === "string" ? file : file.path;
     if (!readable.test(path)) continue;
     try {
-      if (!local.has(path) && !names.has(await filename(path))) continue;
-      const result = await loadReading(rootId, root, path);
+      const current = owners.get(path);
+      if (
+        !local.has(path) &&
+        !names.has(await filename(path)) &&
+        (!current?.fingerprint ||
+          !names.has(await filename(path, current.fingerprint)))
+      )
+        continue;
+      const result = await loadReading(rootId, root, path, {
+        scanned: current,
+      });
       problem ||= result.warning;
     } catch {
       problem = warning;

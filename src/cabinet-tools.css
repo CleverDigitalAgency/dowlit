@@ -1,0 +1,251 @@
+.dl-room {
+  .tools .add-books {
+    color: #2e2114;
+    background: #f3ce91;
+    border-radius: 12px;
+    gap: 6px;
+    font-weight: 600;
+  }
+  .tools .add-books:hover {
+    background: #ffe1a6;
+    color: #301d10;
+  }
+  .tools .add-books span {
+    display: none;
+  }
+  .drop-books {
+    position: absolute;
+    inset: 12px;
+    z-index: 12;
+    pointer-events: none;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: 10px;
+    color: var(--cream);
+    background: #241909d9;
+    backdrop-filter: blur(8px);
+    border: 2px dashed #e8c58a;
+    border-radius: 18px;
+  }
+  .drop-books[hidden],
+  #book-info [hidden] {
+    display: none;
+  }
+  .drop-books strong {
+    font: clamp(22px, 4cqw, 38px) var(--serif);
+  }
+  .drop-books span {
+    color: var(--brass);
+    overflow-wrap: anywhere;
+    max-width: 80%;
+  }
+  .collections {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 0 0 12px;
+  }
+  .collections .kind {
+    border: 1px solid #daa65c52;
+    padding: 7px 10px;
+    gap: 6px;
+    border-radius: 20px;
+    font-size: 12px;
+    color: #dfc7a1;
+  }
+  .collections .kind:hover {
+    background: #e0b86714;
+  }
+  .collections .kind[aria-pressed="true"] {
+    background: #f1ce90;
+    color: #32210f;
+    border-color: transparent;
+  }
+  .collections svg {
+    width: 15px;
+    height: 15px;
+  }
+  .missing-path,
+  .duplicate-info {
+    padding: 8px 10px;
+    margin-bottom: 6px;
+    border-radius: 6px;
+    background: #efb57110;
+    color: #f5cc8e;
+    font-size: 13px;
+  }
+  .missing-note {
+    margin-bottom: 10px;
+  }
+  .path-action {
+    max-width: 100%;
+    gap: 9px;
+    justify-content: flex-start;
+    text-align: left;
+    padding-block: 11px;
+    color: var(--brass);
+  }
+  .path-action .bookpath {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .path-action:hover .bookpath {
+    text-decoration: underline;
+  }
+  .path-action svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+  [data-panel="details"] .actionRow {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  [data-panel="details"] .actionRow button {
+    padding-inline: 4px;
+    justify-content: center;
+  }
+  #book-info {
+    display: grid;
+    gap: 16px;
+  }
+  .info-grid {
+    display: grid;
+    grid-template-columns: 30% minmax(0, 1fr);
+    gap: 20px;
+  }
+  .info-art {
+    text-align: center;
+    color: #ebc88a;
+  }
+  .info-photo {
+    display: grid;
+    place-items: center;
+    aspect-ratio: 3/4;
+    overflow: hidden;
+    background: #17130f;
+    border: 1px solid #dfb97848;
+    border-radius: 6px;
+    box-shadow: 0 7px 15px #0003;
+    color: var(--faded);
+    font-size: 13px;
+  }
+  .info-photo img {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    object-fit: contain;
+  }
+  .info-art .pick-art {
+    white-space: nowrap;
+  }
+  .info-art button {
+    font-size: 13px;
+    padding: 7px 0;
+    display: block;
+    margin: auto;
+  }
+  .info-art button:hover,
+  #reset-info:hover {
+    text-decoration: underline;
+  }
+  .info-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(92px, 1fr);
+    gap: 10px;
+  }
+  .info-fields label {
+    color: var(--faded);
+    font-size: 12px;
+    min-width: 0;
+  }
+  .info-fields label:nth-last-child(n + 3) {
+    grid-column: 1/-1;
+  }
+  .info-fields input {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 4px;
+    padding: 9px 10px;
+    color: var(--cream);
+    background: #17130f;
+    border: 1px solid #cca57555;
+    border-radius: 7px;
+    font: 14px/1.3 system-ui;
+  }
+  .info-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 9px;
+    position: sticky;
+    bottom: -16px;
+    padding: 10px 0 16px;
+    margin-bottom: -16px;
+    background: #1b1b16;
+    box-shadow: 0 -5px 6px #1b1b16;
+  }
+  #reset-info {
+    margin-right: auto;
+    color: #f2b495;
+    font-size: 13px;
+  }
+  #book-info [role="alert"] {
+    color: #ffc997;
+  }
+  @container room (min-width:1280px) {
+    .tools .add-books {
+      width: auto;
+      padding: 0 14px;
+      border-radius: 18px;
+    }
+    .tools .add-books span {
+      display: inline;
+    }
+  }
+  @container room (max-width:900px) {
+    .tools .add-books {
+      height: 30px;
+      border-radius: 10px;
+    }
+  }
+  @container room (max-width:490px) {
+    .info-grid {
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+    .info-art {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .info-photo {
+      width: 62px;
+      font-size: 10px;
+    }
+    .info-art button {
+      margin: 0;
+    }
+    .collections .kind {
+      font-size: 11px;
+      padding: 6px 8px;
+    }
+    .collections svg,
+    [data-panel="details"] .actionRow svg {
+      display: none;
+    }
+    [data-panel="details"] .actionRow button {
+      font-size: 12px;
+    }
+  }
+  @container room (max-width:360px) {
+    .collections .kind {
+      font-size: 10px;
+      padding: 5px;
+    }
+  }
+}

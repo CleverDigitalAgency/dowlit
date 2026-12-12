@@ -126,6 +126,10 @@ export const db = {
         } else if (
           row.key === "library-root:" + rootId ||
           row.key === "local-index:" + rootId ||
+          row.key === "file-identity:" + rootId ||
+          row.key.startsWith("detached-reading:" + rootId + ":") ||
+          row.key.startsWith("book-info:" + rootId + ":") ||
+          row.key.startsWith("book-art:" + rootId + ":") ||
           row.key === "audio-index:" + rootId ||
           row.key === "audio-config:" + rootId ||
           row.key.startsWith("progress:" + rootId + ":") ||
@@ -163,8 +167,9 @@ export const db = {
       store.put(value);
       done(value);
     }),
-  putMany: (name, values) =>
+  putMany: (name, values, remove = []) =>
     operation(name, "readwrite", (store, done) => {
+      remove.forEach((key) => store.delete(key));
       values.forEach((value) => store.put(value));
       done(values.length);
     }),
@@ -207,7 +212,8 @@ export function memoryDatabase() {
       stores[name].set(row[KEYS[name]], clone(row));
       return clone(row);
     },
-    async putMany(name, rows) {
+    async putMany(name, rows, remove = []) {
+      remove.forEach((key) => stores[name].delete(key));
       for (const row of rows) stores[name].set(row[KEYS[name]], clone(row));
       return rows.length;
     },

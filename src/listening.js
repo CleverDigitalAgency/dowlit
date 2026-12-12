@@ -1,11 +1,7 @@
-import { listEditions, getProgress, indexLibrary } from "./audio-catalog.js";
+import { listEditions, getProgress } from "./audio-catalog.js";
 import { orderedTracks } from "./player-state.js";
 import { db } from "./db.js";
-import {
-  getLibraryDirectoryById,
-  resolveFile,
-  scanDirectory,
-} from "./local-files.js";
+import { getLibraryDirectoryById, resolveFile } from "./local-files.js";
 const el = (tag, css, label) => {
   const n = document.createElement(tag);
   if (css) n.className = css;
@@ -257,7 +253,8 @@ export function listening({ showError, demo = false }) {
           if (!config || config.scannedAt >= at) return;
           const root = await getLibraryDirectoryById(id);
           if (!root) return;
-          const result = await indexLibrary(id, await scanDirectory(root));
+          const { scanFolder } = await import("./cabinet-catalog.js");
+          const result = await scanFolder(id, root);
           if (result.warning) showError(new Error(result.warning));
         })
         .catch(showError);

@@ -1,3 +1,7 @@
+import { watchFolder } from "./folder-watch.js";
+import { captureDrop, openImport } from "./cabinet-import.js";
+import { issuesFor } from "./book-info.js";
+import { editInfo } from "./cabinet-info.js";
 import { db } from "./db.js";
 import {
   getLibraryDirectoryById,
@@ -87,6 +91,9 @@ let roots = [],
   rootId = "",
   mainRoot = "",
   books = [],
+  inventory = [],
+  missing = [],
+  importing = false,
   scanToken,
   copyToken,
   status = "Открываем библиотеку…",
@@ -157,8 +164,14 @@ function discardArt(container) {
   for (const el of container.querySelectorAll("[data-cover]"))
     artObserver.unobserve(el);
 }
+let cleanupPanel;
+function clearPanel() {
+  cleanupPanel?.();
+  cleanupPanel = null;
+}
 function panel(id, title, markup) {
   discardArt(content);
+  clearPanel();
   dialog.dataset.panel = id;
   $(".return-results").hidden = !(id === "details" && previousSearch);
   activeDialog = id;
@@ -175,15 +188,18 @@ function close() {
     return;
   }
   discardArt(content);
+  clearPanel();
   dialog.close();
   previousSearch = null;
   activeDialog = "";
   content.replaceChildren();
   if (dirty) tryRefresh();
+  watcher.wake();
 }
 dialog.addEventListener("cancel", (e) => {
   e.preventDefault();
-  if (activeDialog === "details" && previousSearch) search(previousSearch);
+  if (activeDialog === "edit-info") run("card");
+  else if (activeDialog === "details" && previousSearch) search(previousSearch);
   else close();
 });
 dialog.addEventListener("click", (e) => {
@@ -346,12 +362,12 @@ initCase("audio", "Аудиокниги");
 const walls =
   '<i class="wall"></i><i class="wall left"></i><i class="wall right"></i><i class="wall floor"></i><i class="light"></i>';
 function emptyArt(audio) {
-  const action = access ? "grant" : !roots.length ? "pick" : "refresh";
+  const action = access ? "grant" : !roots.length ? "pick" : "import";
   const explanation = access
     ? "Разрешить доступ"
     : !roots.length
       ? "Выбрать папку"
-      : "Обновить полки";
+      : "Добавить книги";
   return (
     '<div class="bare">' +
     icon(audio ? "Headphones" : "BookOpen") +
@@ -520,6 +536,7 @@ function render() {
     ? "На полках · " + (storedPath(folder) || folderName(folder))
     : "Папки на компьютере";
   $(".tools [data-do=refresh]").disabled = !!scanToken;
+  $(".tools [data-do=import]").disabled = !!scanToken || importing;
   if (section === "cabinet") {
     fillCase("text");
     fillCase("audio");
@@ -972,6 +989,9 @@ async function syncRoots(prefer) {
     roots[0]?.rootId ||
     "";
   if (id !== rootId) {
+    watcher.stop();
+    inventory = [];
+    missing = [];
     rootId = id;
     scannedAt = 0;
     books = [];
@@ -983,7 +1003,30 @@ async function syncRoots(prefer) {
   }
   return id;
 }
-async function refresh({ rescan = false, prefer, options } = {}) {
+const watcher = watchFolder({
+  enabled: () =>
+    section === "cabinet" &&
+    !scanToken &&
+    !importing &&
+    !access &&
+    (!document.querySelector("dialog[open]") || activeDialog === "find") &&
+    !$("#files").contentWindow.dowlitFiles?.writing(),
+  onChange: async () => {
+    const prior = new Set(inventory.map((r) => r.localId));
+    const success = await refresh({ rescan: true });
+    const added = books.filter((b) =>
+      b.localIds.some((id) => !prior.has(id)),
+    ).length;
+    if (success && added) notice("Новые книги на полках · " + added);
+  },
+  onDenied: () => refresh().catch(failure),
+});
+async function refresh({
+  rescan = false,
+  prefer,
+  options,
+  organize = true,
+} = {}) {
   scanToken?.abort();
   const token = (scanToken = new AbortController());
   $(".tools [data-do=refresh]").disabled = true;
@@ -999,17 +1042,31 @@ async function refresh({ rescan = false, prefer, options } = {}) {
     if (!rootId) return;
     const result = await loadCabinet(rootId, {
       rescan,
+      organize,
       options,
       signal: token.signal,
-      onProgress: ({ count }) => {
+      onProgress: ({ count, total, phase }) => {
         if (token.signal.aborted || !count) return;
-        status = "Найдено файлов — " + count;
+        status =
+          phase === "fingerprint"
+            ? "Проверяем книги · " + count + " из " + total
+            : "Найдено файлов — " + count;
         for (const n of $$(".bare h3")) n.textContent = status;
       },
     });
     if (token.signal.aborted || result.rootId !== rootId) return;
+    inventory = result.files;
+    missing = result.missing;
+    watcher.start(result.root, inventory);
     books = result.books;
     books.forEach((b, i) => (b.index = i));
+    if (activeDialog === "find") {
+      const list = $(".hits"),
+        offset = list.scrollTop;
+      refreshVoices($("#shelf-narrator").value);
+      results(searchLimit);
+      list.scrollTop = offset;
+    }
     scannedAt = result.scannedAt || Date.now();
     portable = result.options || portable;
     status = "";
@@ -1022,12 +1079,16 @@ async function refresh({ rescan = false, prefer, options } = {}) {
         result.warning || "Запись приостановлена. Обновите полки.",
       );
     else if (portable.portable) queueSnapshot(rootId, 600);
-    if (rescan && engine?.snapshot().loaded) engine.refresh().catch(failure);
+    if (engine?.snapshot().loaded && (rescan || options))
+      engine.refresh().catch(failure);
     return !result.warning;
   } catch (e) {
     if (token.signal.aborted) return;
     access = e.code === "FOLDER_PERMISSION";
     if (access || !rootId) {
+      watcher.stop();
+      inventory = [];
+      missing = [];
       books = [];
       clearArt();
     }
@@ -1050,6 +1111,84 @@ async function chooseFolder() {
     await calls("updateSettings", { settings: { destination: "folder" } });
   if ((await refresh({ prefer: id, rescan: true })) && !portable.portable)
     notice("Чтобы хранить закладки с книгами, нажмите имя папки в шапке.");
+}
+async function addBooks(drop) {
+  if (importing || scanToken) {
+    notice("Дождитесь обновления полок.");
+    return;
+  }
+  importing = true;
+  try {
+    if (!rootId) await chooseFolder();
+    if (!rootId) return;
+    const id = rootId;
+    const root = await getLibraryDirectoryById(id, { requestPermission: true });
+    if (!root || id !== rootId)
+      throw Error("Сначала подключите папку для книг.");
+    if (access) await refresh({ rescan: true });
+    if (dialog.open) close();
+    await openImport({
+      rootId: id,
+      root,
+      rows: inventory,
+      drop,
+      onDone: async () => {
+        if (rootId === id) await refresh({ rescan: true, organize: false });
+      },
+    });
+  } finally {
+    importing = false;
+    $(".tools [data-do=import]").disabled = !!scanToken;
+    watcher.wake();
+  }
+}
+const dropZone = $(".drop-books");
+function fileDrag(e) {
+  return (
+    section === "cabinet" &&
+    !document.querySelector("dialog[open]") &&
+    [...e.dataTransfer.types].includes("Files")
+  );
+}
+window.addEventListener("dragover", (e) => {
+  if (!fileDrag(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  dropZone.hidden = false;
+  dropZone.querySelector("span").textContent =
+    roots.find((r) => r.rootId === rootId)?.name ||
+    "Выберите папку для хранения книг";
+});
+window.addEventListener("dragleave", (e) => {
+  if (!e.relatedTarget) dropZone.hidden = true;
+});
+window.addEventListener("drop", (e) => {
+  dropZone.hidden = true;
+  if (!fileDrag(e)) return;
+  e.preventDefault();
+  addBooks(captureDrop(e.dataTransfer)).catch(failure);
+});
+function editCard(b) {
+  const previous = previousSearch;
+  cleanupPanel = editInfo(b, {
+    panel,
+    esc,
+    labeled,
+    done: async () => {
+      await refresh();
+      const changed = books.find((book) =>
+        book.localIds.some((id) => b.localIds.includes(id)),
+      );
+      if (!changed) {
+        close();
+        return;
+      }
+      details(changed);
+      previousSearch = previous;
+      $(".return-results").hidden = !previous;
+      engine?.refresh().catch(failure);
+    },
+  });
 }
 function folders() {
   prefsRoot = rootId;
@@ -1121,7 +1260,8 @@ function folders() {
     sync();
   }
 }
-function listBooks(items) {
+let collection = "";
+function listBooks(items, diagnose = false) {
   return items
     .map((b) =>
       button(
@@ -1133,7 +1273,9 @@ function listBooks(items) {
           "<span><strong>" +
           esc(b.title) +
           "</strong><small>" +
-          esc(summary(b)) +
+          esc(
+            diagnose ? issuesFor(b).join(" · ") + " · " + b.path : summary(b),
+          ) +
           "</small></span>" +
           icon(b.kind === "audio" ? "Headphones" : "BookOpen"),
       ),
@@ -1146,27 +1288,41 @@ function narratorNames(book) {
     .map((x) => x.trim())
     .filter(Boolean);
 }
+function refreshVoices(voice) {
+  const voices = $("#shelf-narrator");
+  voices.replaceChildren(new Option("Все чтецы", ""));
+  const names = [...new Set(books.flatMap(narratorNames))].sort((a, b) =>
+    a.localeCompare(b, "ru"),
+  );
+  for (const name of names) voices.add(new Option(name, name));
+  if (names.includes(voice)) voices.value = voice;
+  voices.onchange = () => results();
+}
 function search(saved) {
   previousSearch = null;
   filterKind = saved?.kind || "";
+  collection = saved?.collection || "";
   panel(
     "find",
     "Поиск по полкам",
     '<label class="q">' +
       icon("Search") +
-      '<input aria-label="Название, автор, чтец, тег или файл" placeholder="Название, автор, чтец, тег или файл" type="search"></label><div class="switches">' +
+      '<input aria-label="Название, автор, чтец, тег или файл" placeholder="Название, автор, чтец, тег или файл" type="search"></label><div class="collections">' +
+      labeled("collection:recent", "History", "Недавно добавленные", "kind") +
+      labeled(
+        "collection:issues",
+        "",
+        "Требуют внимания · " +
+          (missing.length + books.filter((b) => issuesFor(b).length).length),
+        "kind",
+      ) +
+      '</div><div class="switches">' +
       ["Все", "Книги", "Аудиокниги"]
         .map((t, i) => labeled("filter:" + i, "", t, "kind"))
         .join("") +
       '<select id="shelf-narrator" aria-label="Чтец" hidden><option value="">Все чтецы</option></select><output role="status"></output></div><div class="hits" aria-label="Результаты поиска"></div>',
   );
-  const voices = $("#shelf-narrator");
-  const names = [...new Set(books.flatMap(narratorNames))].sort((a, b) =>
-    a.localeCompare(b, "ru"),
-  );
-  for (const name of names) voices.add(new Option(name, name));
-  if (names.includes(saved?.narrator)) voices.value = saved.narrator;
-  voices.onchange = () => results();
+  refreshVoices(saved?.narrator);
   const input = $(".q input");
   input.value = saved?.value || "";
   input.oninput = () => results();
@@ -1195,6 +1351,31 @@ function results(limit = 60) {
   const items = matchingBooks(books, $(".q input").value, filterKind).filter(
     (book) => !narrator || narratorNames(book).includes(narrator),
   );
+  $$(".collections button").forEach((b) =>
+    b.setAttribute(
+      "aria-pressed",
+      String(b.dataset.do === "collection:" + collection),
+    ),
+  );
+  const diagnose = collection === "issues";
+  $(".collections [data-do='collection:issues']").textContent =
+    "Требуют внимания · " +
+    (missing.length + books.filter((b) => issuesFor(b).length).length);
+  if (collection === "recent")
+    items.sort((a, b) => b.addedAt - a.addedAt || b.updatedAt - a.updatedAt);
+  const absent =
+    diagnose && !narrator
+      ? missing.filter(
+          (f) =>
+            (!filterKind ||
+              (f.kind === "audio" ? "audio" : "text") === filterKind) &&
+            f.path
+              .toLowerCase()
+              .includes($(".q input").value.toLowerCase().trim()),
+        )
+      : [];
+  const filtered = diagnose ? items.filter((b) => issuesFor(b).length) : items;
+  const total = filtered.length + absent.length;
   $$(".switches button").forEach((b, i) =>
     b.setAttribute(
       "aria-pressed",
@@ -1203,15 +1384,23 @@ function results(limit = 60) {
   );
   const list = $(".hits"),
     oldCount = list.querySelectorAll(".option").length;
-  $(".switches output").textContent = "Найдено · " + items.length;
+  $(".switches output").textContent = "Найдено · " + total;
   discardArt(list);
   searchLimit = limit;
   if (limit === 60) list.scrollTop = 0;
-  list.innerHTML = items.length
-    ? listBooks(items.slice(0, limit)) +
-      (items.length > limit
-        ? labeled("next:" + (limit + 60), "", "Показать ещё")
-        : "")
+  list.innerHTML = total
+    ? (absent.length
+        ? '<p class="soft missing-note">Файлы не найдены. Верните их в эту папку библиотеки, чтобы восстановить связь.</p>' +
+          absent
+            .slice(0, limit)
+            .map((f) => '<div class="missing-path">' + esc(f.path) + "</div>")
+            .join("")
+        : "") +
+      listBooks(
+        filtered.slice(0, Math.max(0, limit - absent.length)),
+        diagnose,
+      ) +
+      (total > limit ? labeled("next:" + (limit + 60), "", "Показать ещё") : "")
     : '<p class="soft search-empty">Совпадений нет. Проверьте название, тип книги или выбранную папку.</p>';
   bindArt(list);
   if (limit > 60 && !previousSearch && oldCount)
@@ -1228,6 +1417,7 @@ function details(b) {
       ? {
           value: $(".q input").value,
           kind: filterKind,
+          collection,
           narrator: $("#shelf-narrator").value,
           limit: searchLimit,
           offset: $(".hits").scrollTop,
@@ -1268,6 +1458,8 @@ function details(b) {
       '</p><p class="desc">' +
       esc(
         [
+          [b.series, b.seriesIndex].filter(Boolean).join(" "),
+          b.genre,
           b.version,
           b.lastPlayed
             ? (b.approximate ? "≈ " : "") + Math.round(b.progress * 100) + "%"
@@ -1286,7 +1478,18 @@ function details(b) {
         : "") +
       "</div></div>" +
       files +
-      '<p class="soft bookpath"></p><div class="actionRow">' +
+      '<button data-do="manage" class="path-action" title="Показать в разделе «Файлы»">' +
+      icon("Folder") +
+      '<span class="soft bookpath"></span></button>' +
+      b.duplicates
+        .map(
+          (d) =>
+            '<p class="duplicate-info">Совпадает с файлом «' +
+            esc(d.original) +
+            "»</p>",
+        )
+        .join("") +
+      '<div class="actionRow">' +
       (audio
         ? labeled(
             "start",
@@ -1296,8 +1499,10 @@ function details(b) {
           )
         : labeled("read", "BookOpen", "Читать", "mainact")) +
       labeled("send", "Send", "На устройство") +
-      (audio ? labeled("audioBatch", "ListMusic", "Имена и теги") : "") +
-      labeled("manage", "Folder", "Файлы") +
+      labeled("info", "Settings", "Сведения") +
+      (audio
+        ? labeled("audioBatch", "ListMusic", "Имена и теги")
+        : labeled("rename", "FolderOpen", "Переименовать")) +
       "</div>",
   );
   const update = () => {
@@ -1469,7 +1674,10 @@ function show(
       if (editor.root() !== folder || file || batch)
         notice("Дождитесь завершения текущей операции с файлами.");
     } else if (batch && editor && editor.root() === folder) {
-      editor.editBook(batch).catch(failure);
+      editor
+        .resume()
+        .then(() => editor.editBook(batch))
+        .catch(failure);
     } else if (
       batch ||
       !editor ||
@@ -1484,6 +1692,7 @@ function show(
           rootId: folder,
           paths: batch.paths,
           title: batch.title,
+          mode: batch.mode,
         };
         frame.src = url + "&batch=" + nonce;
       } else frame.src = url;
@@ -1568,6 +1777,9 @@ async function handle(action) {
     case "library":
     case "cabinet":
       show(act);
+      break;
+    case "import":
+      await addBooks();
       break;
     case "roots":
       await syncFolderDialog();
@@ -1697,6 +1909,10 @@ async function handle(action) {
     case "next":
       results(+arg);
       break;
+    case "collection":
+      collection = collection === arg ? "" : arg;
+      results();
+      break;
     case "filter":
       filterKind = ["", "text", "audio"][+arg];
       results();
@@ -1711,6 +1927,26 @@ async function handle(action) {
       show("reader", {
         file: selected.files[fileIndex].path,
         folder: selected.rootId,
+      });
+      break;
+    case "info":
+      editCard(selected);
+      break;
+    case "card": {
+      const previous = previousSearch;
+      details(selected);
+      previousSearch = previous;
+      $(".return-results").hidden = !previous;
+      break;
+    }
+    case "rename":
+      show("files", {
+        folder: selected.rootId,
+        batch: {
+          title: selected.title,
+          paths: [selected.files[fileIndex].path],
+          mode: "rename",
+        },
       });
       break;
     case "audioBatch":
@@ -1841,7 +2077,7 @@ room.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {
   if (
     section !== "cabinet" ||
-    dialog.open ||
+    !!document.querySelector("dialog[open]") ||
     e.target.matches("input,textarea,select")
   )
     return;
@@ -1924,7 +2160,7 @@ function tryRefresh() {
   clearTimeout(refreshTimer);
   if (section === "cabinet" && !scanToken)
     refreshTimer = setTimeout(() => {
-      if (!dialog.open && !scanToken && section === "cabinet")
+      if (!dialog.open && !importing && !scanToken && section === "cabinet")
         refresh({ rescan: dirty }).catch(failure);
     }, 500);
 }
@@ -1935,6 +2171,7 @@ chrome.runtime.onMessage.addListener((m) => {
     if (m.rootId === rootId) tryRefresh();
   }
   if (m.event === "folderUnlinked") {
+    localStorage.removeItem("dowlit-import:" + m.rootId);
     clearTimeout(snapshotTimers.get(m.rootId));
     snapshotTimers.delete(m.rootId);
     sqlStatus.delete(m.rootId);
@@ -1965,5 +2202,5 @@ new ResizeObserver(() => {
 initPlayer();
 startLocalProcessing();
 route();
-refresh().catch(failure);
+refresh({ rescan: true }).catch(failure);
 updateCloud().catch(failure);

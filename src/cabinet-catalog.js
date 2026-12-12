@@ -1,9 +1,12 @@
 // The cabinet is a view of the existing local file index and player editions.
 // No network requests, credentials, synthetic entries or separate playback state.
+import { applyBookInfo, localCover } from "./book-info.js";
+import { reconcileFiles, cachedInventory } from "./file-identity.js";
 import { db } from "./db.js";
 import { linkedBooks, narratorList } from "./audio-index.js";
 import {
   getLibraryDirectoryById,
+  applyRenames,
   resolveFile,
   scanDirectory,
   validateRelativePath,
@@ -83,6 +86,11 @@ function makeSummary(rootId, files, book) {
     path: files[0].path,
     extension: files[0].extension,
     paths: files.map((f) => f.path),
+    localIds: files.map((f) => f.localId).filter(Boolean),
+    addedAt: files.reduce((at, f) => Math.max(at, f.addedAt || 0), 0),
+    duplicates: files
+      .filter((f) => f.duplicateOf)
+      .map((f) => ({ path: f.path, original: f.duplicateOf })),
     files: files.map(fileInfo),
     size: files.reduce((sum, f) => sum + f.size, 0),
     updatedAt: files.reduce(
@@ -107,7 +115,12 @@ function audioBook(edition, rows, links, art) {
     kind: "audio",
     bookId: edition.bookId,
     version: edition.version,
+    manualTitle: edition.manualTitle,
+    series: edition.series || head.series || "",
+    seriesIndex: edition.seriesIndex || head.seriesIndex || "",
+    genre: edition.genre || "",
     title:
+      label(edition.manualTitle) ||
       label(edition.metadataTitle ?? head.title) ||
       saved?.title ||
       label(edition.title) ||
@@ -174,6 +187,10 @@ function textBooks(rootId, rows, links, art, reading, tags) {
         kind: "text",
         bookId,
         title,
+        series: metadata?.series || row.series || "",
+        seriesIndex: metadata?.seriesIndex || row.seriesIndex || "",
+        genre: metadata?.genre || "",
+        embeddedCover: files.find((f) => tags.get(f.path)?.hasCover)?.path,
         author:
           label(metadata?.artist) || label(row.author) || saved?.author || "",
         searchTags: files
@@ -264,30 +281,104 @@ export async function indexFolder(rootId, root, rows, config = {}) {
   return index;
 }
 
-async function scan(rootId, root, { signal, onProgress, options }) {
-  // Same file lock as writes, extraction and renames. Publish only a complete
-  // scan. recordLocalScan owns download matching; indexLibrary owns track IDs.
+// One scan pipeline for the shelves, the file manager and downloaded books.
+// Never organise imports, LitRes files or recognised moves a second time.
+export async function scanFolder(
+  rootId,
+  root,
+  { signal, onProgress, options, renames = [], organize = true } = {},
+) {
   return withLibraryLock(root, async () => {
-    const rows = await scanDirectory(root, { signal, onProgress });
-    await includeSidecars(root, rows, await downloadsAt(rootId), signal);
+    let rows = await scanDirectory(root, { signal, onProgress });
+    const downloads = await downloadsAt(rootId);
+    let identity = await reconcileFiles(rootId, root, rows, {
+      signal,
+      onProgress,
+      renames,
+    });
+    const explicit = new Set(renames.map((r) => r.from));
+    const detected = identity.renames
+      .filter((r) => !explicit.has(r.from))
+      .map((r) => ({ ...r, external: true }));
+    const moves = [...renames, ...detected];
+    const warnings = [identity.warning];
+    if (
+      organize &&
+      !renames.length &&
+      identity.added?.length &&
+      typeof localStorage !== "undefined"
+    ) {
+      const { loadAutoRule } = await import("./cabinet-import.js");
+      const mask = loadAutoRule(rootId);
+      if (mask) {
+        const managed = new Set(downloads.map((d) => d.localPath));
+        const eligible = identity.added.filter(
+          (r) => !r.bookId && !r.duplicateOf && !managed.has(r.path),
+        );
+        const { planFiling } = await import("./import-files.js");
+        const plan = await planFiling(root, eligible, mask, { signal });
+        const ready = plan.filter((i) => i.changed && !i.conflict);
+        const skipped = plan.filter((i) => i.conflict).length;
+        if (skipped)
+          warnings.push(
+            "Оставлены на прежнем месте из-за конфликта имён или ошибки чтения · " +
+              skipped,
+          );
+        if (ready.length) {
+          const result = await applyRenames(root, ready, {
+            signal,
+            alreadyLocked: true,
+          });
+          if (result.errors.length)
+            warnings.push(
+              "Не удалось разложить часть файлов. " + result.errors[0].message,
+            );
+          if (result.renamed.length) {
+            rows = await scanDirectory(root, { signal, onProgress });
+            identity = await reconcileFiles(rootId, root, rows, {
+              signal,
+              onProgress,
+              renames: result.renamed,
+            });
+            warnings.push(identity.warning);
+            moves.push(...result.renamed);
+          }
+        }
+      }
+    }
+    await includeSidecars(root, rows, downloads, signal);
     signal?.throwIfAborted();
     const files = rows.map(
       ({ handle, id, relativeDirectory, ...plain }) => plain,
     );
+    const relink = detected.length && downloads.length;
     const result = await chrome.runtime.sendMessage({
-      action: "recordLocalScan",
+      action: relink ? "localFilesChanged" : "recordLocalScan",
       rootId,
       files,
+      ...(relink ? { renames: detected } : {}),
     });
     if (!result?.ok)
       throw Object.assign(
         new Error(result?.error || "Не удалось обновить каталог папки."),
-        {
-          code: result?.code,
-        },
+        { code: result?.code },
       );
-    const index = await indexFolder(rootId, root, rows, { signal, options });
-    return { files, scannedAt: Date.now(), ...index };
+    const index = await indexFolder(rootId, root, rows, {
+      signal,
+      options,
+      renames: moves,
+    });
+    const warning =
+      [...new Set([...warnings, index.warning].filter(Boolean))].join(" ") ||
+      undefined;
+    return {
+      files,
+      rows: rows.filter((r) => r.handle),
+      missing: identity.missing,
+      scannedAt: Date.now(),
+      ...index,
+      warning,
+    };
   });
 }
 
@@ -310,14 +401,18 @@ async function textTags(rootId, root, files, signal) {
       row.size === prior.size &&
       row.lastModified === prior.lastModified
     ) {
-      tags.set(row.path, prior.fields);
-    } else if (!row.title && row.size <= 16 * 1024 * 1024) {
+      tags.set(row.path, {
+        ...prior.fields,
+        hasCover: prior.hasCover || prior.fields.hasCover,
+      });
+    } else if (row.size <= 16 * 1024 * 1024) {
       // One archive at a time. The reader may still open larger books even
       // when the shelf uses a filename instead of unpacking them during scan.
       try {
         const file = await (await resolveFile(root, row.path)).getFile();
-        const { fields } = await readMetadata(file);
+        const { fields, cover } = await readMetadata(file);
         const summary = {
+          hasCover: !!cover?.data?.length,
           title: label(fields.title),
           artist: label(fields.artist),
           series: label(fields.series),
@@ -394,7 +489,7 @@ function matchingInventory(index, files) {
 
 export async function loadCabinet(
   rootId,
-  { rescan = false, signal, onProgress, options } = {},
+  { rescan = false, signal, onProgress, options, organize = true } = {},
 ) {
   const root = await getLibraryDirectoryById(rootId);
   if (!root) throw new Error("Папка не подключена. Выберите папку с книгами.");
@@ -406,16 +501,25 @@ export async function loadCabinet(
   let downloads = cached && (await downloadsAt(rootId));
   if (
     cached &&
+    cached.files.every(
+      (f) => !["text", "audio", "archive"].includes(f.kind) || f.localId,
+    ) &&
     !newDownloads(cached, downloads) &&
     matchingInventory(audioIndex, cached.files)
   ) {
     snapshot = {
       ...cached,
+      missing: (await cachedInventory(rootId)).missing,
       editions: await listEditions({ rootId }),
       ...(await getCatalogStatus(rootId)),
     };
   } else {
-    snapshot = await scan(rootId, root, { signal, onProgress, options });
+    snapshot = await scanFolder(rootId, root, {
+      signal,
+      onProgress,
+      options,
+      organize,
+    });
     downloads = await downloadsAt(rootId);
   }
   const { files, editions, warning, scannedAt } = snapshot;
@@ -436,6 +540,7 @@ export async function loadCabinet(
     const book = audioBook(edition, rows, links, art);
     if (book) books.push(book);
   }
+  await applyBookInfo(books);
   books.sort(
     (a, b) =>
       b.lastPlayed - a.lastPlayed ||
@@ -445,6 +550,9 @@ export async function loadCabinet(
   return {
     rootId,
     rootName: root.name,
+    root,
+    files,
+    missing: snapshot.missing || [],
     options: snapshot.options,
     blocked: snapshot.blocked,
     books,
@@ -473,7 +581,12 @@ async function embeddedImage(root, path) {
   return null;
 }
 
-async function loadCover({ rootId, coverPath, embeddedCover }, fallback) {
+async function loadCover(
+  { rootId, customCover, coverPath, embeddedCover },
+  fallback,
+) {
+  const custom = await localCover({ rootId, customCover });
+  if (custom) return custom;
   const root = await getLibraryDirectoryById(rootId).catch(() => null);
   if (!root) return null;
   if (embeddedCover) {

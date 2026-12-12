@@ -1,0 +1,214 @@
+.dl-room #import-dialog {
+  width: min(660px, 100%);
+  .content {
+    padding-block: 18px;
+    font-size: 14px;
+  }
+  .import-actions,
+  footer,
+  .import-check,
+  .import-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .import-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  #import-zone {
+    display: grid;
+    justify-items: center;
+    text-align: center;
+    gap: 12px;
+    padding: 18px 10px;
+    border: 1px dashed #c4995b99;
+    border-radius: 14px;
+    background: #ecc58b07;
+    &.dragging {
+      background: #ecc58b1c;
+      border-color: var(--brass);
+    }
+    strong {
+      font: normal 20px var(--serif);
+    }
+    .import-actions {
+      justify-content: center;
+    }
+    p {
+      font-size: 13px;
+      color: var(--faded);
+    }
+  }
+  #import-rules {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 11px;
+    margin-top: 20px;
+    > :nth-child(n + 3) {
+      grid-column: 1/-1;
+    }
+  }
+  #import-presets {
+    justify-content: end;
+    gap: 4px;
+    button {
+      font-size: 13px;
+      color: var(--brass);
+      border-radius: 9px;
+      padding: 5px 8px;
+    }
+    button:hover,
+    button[aria-pressed="true"] {
+      background: #d9b67820;
+      color: var(--cream);
+    }
+  }
+  #import-mask {
+    width: 100%;
+    background: #170e0980;
+    border: 1px solid #bd9c635e;
+    border-radius: 10px;
+    padding: 11px 12px;
+    font:
+      14px ui-monospace,
+      monospace;
+    &::placeholder {
+      color: #bba787;
+      font: 14px system-ui;
+    }
+  }
+  #import-help,
+  #import-saved,
+  .import-row small {
+    color: var(--faded);
+    font-size: 13px;
+  }
+  summary {
+    color: var(--brass);
+    cursor: pointer;
+  }
+  details p {
+    margin-top: 6px;
+  }
+  .import-check,
+  .import-row {
+    cursor: pointer;
+    align-items: start;
+    line-height: 1.5;
+  }
+  input[type="checkbox"] {
+    appearance: auto;
+    accent-color: var(--brass);
+    flex: none;
+    margin-top: 2px;
+    width: 17px;
+    height: 17px;
+  }
+  #import-save {
+    font-size: 13px;
+    padding: 8px 14px;
+  }
+  #import-message {
+    margin-top: 16px;
+    color: #ffbf9b;
+  }
+  #import-duplicates,
+  #import-plan:not(:empty) {
+    margin-top: 16px;
+  }
+  .import-row {
+    border-top: 1px solid #bd9c6338;
+    padding: 10px 0;
+    small {
+      display: block;
+    }
+    &[data-status="skipped"] {
+      cursor: default;
+      color: var(--faded);
+    }
+    &[data-status="renamed"] {
+      color: var(--brass);
+    }
+  }
+  footer {
+    padding: 14px 24px;
+    border-top: 1px solid #b2916338;
+    background: #261f18;
+    flex: none;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  #import-summary {
+    color: var(--faded);
+    font-size: 13px;
+    flex: 1 1 150px;
+  }
+  @media (max-width: 630px) {
+    #import-rules {
+      grid-template-columns: 1fr;
+    }
+    #import-presets {
+      justify-content: start;
+    }
+    .content,
+    footer {
+      padding: 12px 16px;
+    }
+    .alt,
+    .mainact {
+      padding: 9px 13px;
+    }
+    #import-summary {
+      flex-basis: 100%;
+    }
+  }
+
+  @media (max-height: 720px) {
+    #import-zone {
+      padding-block: 12px;
+    }
+    #import-rules {
+      margin-top: 14px;
+    }
+    .import-row {
+      padding-block: 8px;
+    }
+  }
+  /* Once files are selected, give the preview space on small displays. */
+  @media (max-height: 640px), (max-width: 630px) {
+    &:has(.import-row) {
+      .shead {
+        padding-block: 6px;
+      }
+      footer,
+      .content {
+        padding-block: 10px;
+      }
+      #import-zone {
+        padding: 0;
+        gap: 6px;
+        border-color: transparent;
+        background: transparent;
+        strong {
+          display: none;
+        }
+        &.dragging {
+          border-color: var(--brass);
+        }
+      }
+      #import-rules {
+        gap: 7px;
+        margin-top: 10px;
+      }
+      #import-mask {
+        padding-block: 8px;
+      }
+      #import-duplicates,
+      #import-plan:not(:empty) {
+        margin-top: 9px;
+      }
+    }
+  }
+}

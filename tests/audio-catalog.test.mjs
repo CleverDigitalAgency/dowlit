@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../src/db.js";
 import { scanDirectory, validateRelativePath } from "../src/local-files.js";
-import { buildIndex } from "../src/audio-index.js";
+import { buildIndex, groupTracks } from "../src/audio-index.js";
 import { writeMetadata } from "../src/metadata.js";
 import {
   getProgress,
   indexLibrary,
   listEditions,
+  regroupAudio,
   saveProgress,
 } from "../src/audio-catalog.js";
 import {
@@ -511,4 +512,226 @@ test("zero track introductions and legacy composer search survive a portable tra
     assert.equal(edition.tracks[0].name, "intro.mp3");
     assert.match(edition.searchTags, /Александров/);
   }
+});
+
+const picks = (books) =>
+  books.flatMap((e) => e.tracks.map((t) => ({ ...t, editionId: e.id })));
+
+test("manual groups carry positions, journals and bookmarks through rename, transfer and split", async (t) => {
+  const { root, scan, connect } = fixture(t);
+  connect("a");
+  connect("b");
+  await seed(root, "Море/01.mp3", "first");
+  await seed(root, "Море/02.mp3", "second");
+  await seed(root, "Горы/03.mp3", "third");
+  const before = (await scan("a", portable)).editions;
+  const sea = before.find((e) => e.title === "Море"),
+    hills = before.find((e) => e !== sea);
+  const [first, second] = sea.tracks;
+  const left = {
+    ...state(sea, 9),
+    updatedAt: 123456,
+    order: [second.id, first.id],
+  };
+  left.bookmarks.push({
+    id: "mark",
+    trackId: second.id,
+    position: 3,
+    note: "Глава",
+    createdAt: 12345,
+  });
+  left.history[0].events.push({
+    kind: "listen",
+    trackId: second.id,
+    from: 0,
+    to: 12,
+  });
+  await saveProgress(sea, left, { flush: true });
+  await saveProgress(
+    hills,
+    { ...state(hills, 20), updatedAt: 123999 },
+    { flush: true },
+  );
+  await regroupAudio("a", picks(before), { mode: "named", title: "Места" });
+  const {
+    editions: [merged],
+  } = await scan("a");
+  assert.equal(merged.title, "Места");
+  assert.equal(merged.tracks.length, 3);
+  assert.equal(merged.progress.position, 20);
+  assert.equal(merged.progress.trackId, hills.tracks[0].id);
+  assert.deepEqual(merged.progress.order, [second.id, first.id]);
+  assert.ok(
+    merged.progress.bookmarks.some(
+      (b) => b.position === 9 && b.trackId === first.id,
+    ),
+  );
+  assert.deepEqual(merged.progress.coverage[first.id], [[0, 8]]);
+  assert.equal(merged.progress.history.flatMap((s) => s.events).length, 3);
+  const to = "Урал [123]/09.mp3";
+  await (await root.getDirectoryHandle("Море")).removeEntry("01.mp3");
+  await seed(root, to, "first");
+  await seed(root, "Море/05.mp3", "a new ungrouped track");
+  const moved = await scan("a", undefined, [
+    { from: first.path, to, external: true },
+  ]);
+  assert.equal(moved.editions.length, 2);
+  const book = moved.editions.find((e) => e.id === merged.id);
+  assert.equal(book.title, "Места");
+  assert.equal(book.tracks[0].path, to);
+  assert.equal(book.tracks[0].id, first.id);
+  assert.equal(await read(root, to), "first");
+  assert.equal(await read(root, second.path), "second");
+  const copy = (await scan("b", portable)).editions.find(
+    (e) => e.id === book.id,
+  );
+  assert.equal(copy.title, book.title);
+  assert.equal(copy.progress.position, 20);
+  await regroupAudio("b", picks([copy]), { mode: "files" });
+  const divided = (await scan("b")).editions;
+  assert.equal(divided.length, 4);
+  const one = divided.find((e) => e.tracks[0].id === first.id);
+  const two = divided.find((e) => e.tracks[0].id === second.id);
+  assert.ok(one.progress.bookmarks.every((b) => b.trackId === first.id));
+  assert.equal(two.progress.bookmarks.length, 1);
+  assert.equal(two.progress.bookmarks[0].note, "Глава");
+  assert.equal(two.progress.history[0].events.length, 1);
+  assert.equal(two.progress.history[0].events[0].trackId, second.id);
+  assert.equal(two.progress.position, 12);
+  assert.equal(
+    divided.find((e) => e.tracks[0].id === hills.tracks[0].id).progress
+      .position,
+    20,
+  );
+});
+
+test("extract selected tracks preserving the rest, reject stale and linked selections", async (t) => {
+  const { root, scan, connect } = fixture(t);
+  connect("a");
+  for (const path of [
+    "Шум/01.mp3",
+    "Шум/02.mp3",
+    "Шум/03.mp3",
+    "Книга [22]/04.mp3",
+  ])
+    await seed(root, path, path);
+  const before = (await scan("a")).editions;
+  const book = before.find((e) => e.title === "Шум");
+  await save(book, 37);
+  const all = picks(before);
+  assert.equal(groupTracks(all, "folders", "", "").length, 2);
+  await assert.rejects(regroupAudio("a", all, { mode: "folders" }), /ЛитРес/);
+  assert.equal((await listEditions({ rootId: "a" })).length, 2);
+  const subset = picks([book]).slice(1);
+  await regroupAudio("a", subset, { mode: "named", title: "Тишина" });
+  await assert.rejects(
+    regroupAudio("a", subset, { mode: "files" }),
+    /изменился/,
+  );
+  const result = (await scan("a")).editions;
+  assert.equal(result.length, 3);
+  assert.equal(result.find((e) => e.title === "Шум").progress.position, 37);
+  assert.equal(result.find((e) => e.title === "Тишина").tracks.length, 2);
+  const prior = picks(result.filter((e) => e.title === "Тишина"));
+  await seed(root, prior[0].path, "replacement");
+  await assert.rejects(
+    regroupAudio("a", prior, { mode: "files" }),
+    /Аудиофайл изменился/,
+  );
+  assert.equal((await listEditions({ rootId: "a" })).length, 3);
+});
+
+test("full-file fingerprints distinguish replacements from edits and prevent ambiguous duplicate moves", async () => {
+  const root = new MemoryDirectoryHandle();
+  await seed(root, "Книга/01.mp3", "sound");
+  const rows = await scanDirectory(root);
+  rows[0].localId = "initial";
+  rows[0].fingerprint = "first";
+  const initial = await buildIndex(root, rows);
+  assert.equal(initial.editions[0].tracks[0].localId, "initial");
+  assert.ok(!("localId" in initial.files[0]));
+  rows[0].localId = "other";
+  rows[0].fingerprint = "second";
+  const changed = await buildIndex(root, rows, { previous: initial.files });
+  assert.notEqual(changed.editions[0].id, initial.editions[0].id);
+  assert.notEqual(changed.files[0].trackId, initial.files[0].trackId);
+  const tagged = await buildIndex(root, rows, {
+    previous: initial.files,
+    renames: [{ from: rows[0].path, to: rows[0].path }],
+  });
+  assert.equal(tagged.editions[0].id, initial.editions[0].id);
+  await seed(root, "Копия/01.mp3", "sound");
+  const both = await buildIndex(root, await scanDirectory(root));
+  await (await root.getDirectoryHandle("Книга")).removeEntry("01.mp3");
+  await seed(root, "Книга/02.mp3", "sound");
+  const after = await buildIndex(root, await scanDirectory(root), {
+    previous: both.files,
+  });
+  assert.notEqual(
+    after.files.find((f) => f.path === "Книга/02.mp3").trackId,
+    both.files.find((f) => f.path === "Книга/01.mp3").trackId,
+  );
+});
+
+test("displaced recordings recover their manual groups after a different file claims the same path", async (t) => {
+  const { root, connect } = fixture(t);
+  connect("a");
+  const scan = async (ids) => {
+    const rows = await scanDirectory(root);
+    for (const r of rows) {
+      r.localId = ids[r.path];
+      r.fingerprint = "content-" + r.localId;
+    }
+    return (await indexLibrary("a", rows, { options: portable })).editions;
+  };
+  await seed(root, "old.mp3", "first");
+  const [initial] = await scan({ "old.mp3": "first" });
+  await regroupAudio("a", picks([initial]), {
+    mode: "named",
+    title: "Книга с закладкой",
+  });
+  await save(initial, 31);
+  await seed(root, "old.mp3", "second");
+  const [replacement] = await scan({ "old.mp3": "second" });
+  assert.equal(replacement.progress, null);
+  assert.notEqual(replacement.id, initial.id);
+  await seed(root, "new.mp3", "first");
+  const ready = await scan({ "old.mp3": "second", "new.mp3": "first" });
+  const original = ready.find((book) => book.id === initial.id);
+  assert.equal(original.title, "Книга с закладкой");
+  assert.equal(original.tracks[0].path, "new.mp3");
+  assert.equal(original.progress.position, 31);
+  assert.equal(original.progress.bookmarks[0].trackId, original.tracks[0].id);
+  assert.equal(ready.find((book) => book.id === replacement.id).progress, null);
+  assert.equal(
+    JSON.parse(await read(root, ".dowlit/catalog.json")).unavailable,
+    undefined,
+  );
+});
+
+test("a second tab scanning an in-place tag edit cannot leave a phantom missing chapter", async (t) => {
+  const { root, connect } = fixture(t);
+  connect("a");
+  const path = "Роман/01.mp3";
+  const scan = async (localId, renames) => {
+    const rows = await scanDirectory(root);
+    for (const row of rows) {
+      row.localId = row.path === path ? localId : "chapter2";
+      row.fingerprint = "payload-" + row.size;
+    }
+    return (await indexLibrary("a", rows, { renames })).editions[0];
+  };
+  await seed(root, path, "one");
+  await seed(root, "Роман/02.mp3", "second");
+  const original = await scan("chapter1");
+  await save(original, 8);
+  await seed(root, path, "the same chapter with tags");
+  await scan("provisional");
+  const fixed = await scan("chapter1", [
+    { from: path, to: path, localId: "chapter1" },
+  ]);
+  assert.equal(fixed.id, original.id);
+  assert.equal(fixed.tracks[0].id, original.tracks[0].id);
+  assert.equal(fixed.progress.position, 8);
+  assert.equal(fixed.missingTracks, undefined);
 });
