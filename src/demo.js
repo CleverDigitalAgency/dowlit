@@ -172,7 +172,7 @@ export function createDemoState() {
       const id = String(900001 + i),
         audio = kind === "audio";
       const formats = audio
-        ? ["mp3-zip", "mp3-128", "m4b"]
+        ? ["mp3-zip", "mp3-128", "m4b", "mp3-64", "m4a"]
         : ["epub", "fb2.zip", "a4.pdf"];
       const files = formats.map((format, j) => ({
         id: `file-${id}`,
@@ -183,14 +183,16 @@ export function createDemoState() {
           ? {
               "mp3-zip": "MP3 · ZIP",
               "mp3-128": "MP3 · 128 кбит/с",
+              "mp3-64": "MP3 · 64 кбит/с",
               m4b: "M4B",
+              m4a: "M4A",
             }[format]
           : format.toUpperCase(),
         filename: audio
-          ? `${id}.${format === "m4b" ? "m4b" : format === "mp3-zip" ? "zip" : "mp3"}`
+          ? `${id}.${format === "mp3-zip" ? "zip" : format.split("-")[0]}`
           : `book.${format}`,
         size: audio
-          ? (265 + j * 110 + i * 12) * 1024 * 1024
+          ? ([265, 375, 485, 188, 356][j] + i * 12) * 1024 * 1024
           : (1400 + j * 5200 + i * 30) * 1024,
         kind,
         fragment: false,
@@ -249,7 +251,7 @@ export function createDemoState() {
       error: null,
     },
     stats: { total: 12, downloaded: 3, new: 3, active: 2, failed: 1 },
-    version: "1.6.0",
+    version: "1.7.0",
     jobs: [
       {
         id: "demo-1",

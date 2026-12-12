@@ -567,3 +567,61 @@ test("permissions and path traversal fail before network or disk changes", async
     { code: "CONFIG" },
   );
 });
+
+test("folder cover keeps the original JPEG, omits account headers and does not fetch again after commit", async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "createImageBitmap",
+  );
+  globalThis.createImageBitmap = async () => ({
+    width: 1500,
+    height: 1940,
+    close() {},
+  });
+  t.after(() => {
+    if (previous)
+      Object.defineProperty(globalThis, "createImageBitmap", previous);
+    else delete globalThis.createImageBitmap;
+  });
+  const bytes = Uint8Array.of(255, 216, 255, 224, 1, 2, 3, 255, 217);
+  const target = root(),
+    requests = [];
+  const entry = job({
+    id: "cover",
+    bookId: "123",
+    asset: true,
+    fileKey: "cover",
+    format: "cover",
+    url: "https://cdn.litres.ru/pub/c/cover_415/123",
+    path: "Author/Book/cover.jpg",
+    size: 0,
+  });
+  const options = {
+    headers: { "Session-Id": "secret" },
+    fetchImpl: async (url, opts) => {
+      requests.push({
+        url,
+        headers: opts.headers,
+        credentials: opts.credentials,
+      });
+      return new Response(bytes, { headers: { "Content-Type": "image/jpeg" } });
+    },
+  };
+  for (let i = 0; i < 2; i++) {
+    const saved = await startFolderDownload(entry, target, options);
+    assert.equal(saved.path, entry.path);
+    assert.equal(saved.size, bytes.length);
+  }
+  const dir = await (
+    await target.getDirectoryHandle("Author")
+  ).getDirectoryHandle("Book");
+  const file = await (await dir.getFileHandle("cover.jpg")).getFile();
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bytes);
+  assert.deepEqual(requests, [
+    {
+      url: "https://cdn.litres.ru/pub/c/cover/123.jpg",
+      headers: undefined,
+      credentials: "omit",
+    },
+  ]);
+});

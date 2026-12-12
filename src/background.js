@@ -1,9 +1,11 @@
+import { coverJobUrl } from "./cover-source.js";
 import "./power-background.js";
 import { db } from "./db.js";
 import * as api from "./api.js";
 import {
   normalizeBook,
   normalizeFiles,
+  correctAudioFormats,
   buildFilePath,
   selectFiles,
   downloadUrl,
@@ -318,7 +320,7 @@ async function loadFormats(ids, { force = false, owner, signal } = {}) {
     assertPlanOwner(owner);
     if (!book) return null;
     if (formatFlights.has(key)) return formatFlights.get(key);
-    if (!force && book.formatsLoaded) return book;
+    if (!force && book.formatsLoaded) return correctAudioFormats(book);
     const flight = (async () => {
       const [raw, meta] = await Promise.all([
         api.fetchFiles(id, { signal }),
@@ -465,7 +467,8 @@ async function getState() {
   const targetMap = new Map(
     targetFiles.map((file) => [`${file.bookId}:${file.fileKey}`, file]),
   );
-  const view = books.map((book) => {
+  const view = books.map((record) => {
+    const book = correctAudioFormats(record);
     const selected = selectFiles(book, settings);
     const records = selected
       .map((file) => targetMap.get(`${book.id}:${file.key}`))
@@ -546,7 +549,7 @@ async function getState() {
       ).length,
       failed: jobs.filter((j) => j.status === "failed").length,
     },
-    version: "1.6.0",
+    version: "1.7.0",
   };
 }
 let nextPlanCleanupAt = 0;
@@ -809,34 +812,14 @@ async function planDownload(
           { url, asset: true, size: bytes.length },
         );
       }
-      if (selectedSettings.saveCover && book.cover) {
-        let cover;
-        try {
-          cover = new URL(book.cover);
-        } catch {
-          /* A malformed optional cover must not block book files. */
-        }
-        if (
-          cover?.protocol === "https:" &&
-          !cover.username &&
-          !cover.password &&
-          (cover.hostname === "litres.ru" ||
-            cover.hostname.endsWith(".litres.ru"))
-        ) {
-          // Cover image paths need no account or session query parameters.
-          for (const key of [...cover.searchParams.keys()])
-            if (
-              /^(sid|session[-_]?id|access[-_]?token|token|authorization)$/i.test(
-                key,
-              )
-            )
-              cover.searchParams.delete(key);
+      if (selectedSettings.saveCover) {
+        const url = coverJobUrl(book.id, book.cover);
+        if (url)
           await addFile(
             book,
             { key: "cover", filename: "cover.jpg", format: "cover" },
-            { url: cover.href, asset: true },
+            { url, asset: true },
           );
-        }
       }
     }
   }
@@ -1003,7 +986,11 @@ function cleanSettings(input) {
     result.textFormats = [...new Set(input.textFormats)];
   }
   if (input.audioFormat !== undefined) {
-    if (!["mp3-128", "mp3-64", "mp3-zip", "m4b"].includes(input.audioFormat))
+    if (
+      !["mp3-128", "mp3-64", "mp3-zip", "m4b", "m4a"].includes(
+        input.audioFormat,
+      )
+    )
       throw new Error("Выберите аудиоформат");
     result.audioFormat = input.audioFormat;
   }

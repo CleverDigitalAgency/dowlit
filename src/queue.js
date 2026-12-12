@@ -1,3 +1,4 @@
+import { isCoverJob, nativeCover } from "./cover-source.js";
 // Persist intentions and reconcile Chrome or selected-folder transfer IDs.
 const ACTIVE = new Set(["starting", "downloading"]);
 const now = () => new Date().toISOString();
@@ -19,6 +20,7 @@ export class DownloadQueue {
       changed,
     });
     this.chain = Promise.resolve();
+    this.preparingCovers = new Map();
   }
   serial(fn) {
     const next = this.chain.then(fn);
@@ -108,6 +110,7 @@ export class DownloadQueue {
         await this.write({
           ...job,
           status: "starting",
+          ...(isCoverJob(job) && !job.folderRootId ? { coverToken: null } : {}),
           attempts: job.attempts + 1,
           startedAt: now(),
         });
@@ -122,25 +125,14 @@ export class DownloadQueue {
             job.downloadId == null
               ? []
               : await this.downloads.search({ id: job.downloadId });
-          let downloadId;
           if (previousItem && (previousItem.paused || previousItem.canResume)) {
             await this.downloads.resume(previousItem.id);
-            downloadId = previousItem.id;
-          } else
-            downloadId = await this.downloads.download(
-              {
-                url: job.url,
-                filename: job.path,
-                conflictAction: "uniquify",
-                saveAs: false,
-              },
-              job,
-            );
-          const current = await this.database.get("jobs", job.id);
-          await this.write({ ...current, downloadId, status: "downloading" });
-          // A tiny file can complete before download() returns; query its state now.
-          const [item] = await this.downloads.search({ id: downloadId });
-          if (item) await this.applyItem({ ...current, downloadId }, item);
+            await this.track(job, previousItem.id);
+          } else if (isCoverJob(job) && !job.folderRootId) {
+            this.startCover(job);
+          } else {
+            await this.start(job, job.url);
+          }
         } catch (error) {
           const current = await this.database.get("jobs", job.id);
           await this.write({
@@ -162,6 +154,66 @@ export class DownloadQueue {
       }
     });
   }
+  async start(job, url) {
+    const downloadId = await this.downloads.download(
+      {
+        url,
+        filename: job.path,
+        conflictAction: "uniquify",
+        saveAs: false,
+      },
+      job,
+    );
+    await this.track(job, downloadId);
+  }
+  async track(job, downloadId) {
+    const current = await this.database.get("jobs", job.id);
+    await this.write({ ...current, downloadId, status: "downloading" });
+    // A tiny file can complete before download() returns.
+    const [item] = await this.downloads.search({ id: downloadId });
+    if (item) await this.applyItem({ ...current, downloadId }, item);
+  }
+  startCover(job) {
+    // Fetch outside the serial queue so pause/cancel and other jobs remain responsive.
+    const controller = new AbortController();
+    this.preparingCovers.set(job.id, controller);
+    const finish = (cover, error) =>
+      this.serial(async () => {
+        if (this.preparingCovers.get(job.id) !== controller) return;
+        this.preparingCovers.delete(job.id);
+        const current = await this.database.get("jobs", job.id);
+        if (current?.status !== "starting") return;
+        try {
+          if (error) throw error;
+          if (
+            (await this.getSettings()).queuePaused ||
+            this.getAccount()?.id !== job.accountId
+          ) {
+            await this.write({ ...current, status: "queued" });
+            return;
+          }
+          const ready = await this.write({
+            ...current,
+            coverToken: cover.token,
+            size: cover.size,
+          });
+          await this.ensureOwned(job.id);
+          await this.start(ready, cover.url);
+        } catch (failure) {
+          await this.write({
+            ...current,
+            status: "failed",
+            error: failure.message,
+          });
+        }
+      });
+    void nativeCover(job, controller.signal)
+      .then(
+        (cover) => finish(cover),
+        (error) => finish(null, error),
+      )
+      .finally(() => void this.pump());
+  }
   async applyItem(job, item) {
     const current = await this.database.get("jobs", job.id);
     if (!current) return;
@@ -178,7 +230,8 @@ export class DownloadQueue {
       const invalidSize =
         current.size > 0 && actualSize >= 0 && actualSize !== current.size;
       const invalidType =
-        !current.asset && /text\/html|application\/json/.test(item.mime || "");
+        (!current.asset || isCoverJob(current)) &&
+        /text\/html|application\/json/.test(item.mime || "");
       if (invalidSize || invalidType) {
         next.status = "failed";
         next.error = invalidSize
@@ -323,6 +376,7 @@ export class DownloadQueue {
             continue;
           }
         } else if (job.status === "starting") {
+          if (this.preparingCovers.has(job.id)) continue;
           if (job.folderRootId && this.downloads.recover) {
             const match = await this.downloads.recover(job);
             if (match?.state === "complete") await this.applyItem(job, match);
@@ -335,14 +389,22 @@ export class DownloadQueue {
               });
             continue;
           }
+          if (isCoverJob(job) && job.coverToken === null) {
+            // Chrome never received this image before the worker stopped.
+            await this.write({ ...job, status: "queued" });
+            continue;
+          }
           // Recover the narrow crash window between download creation and saving its ID.
           const candidates = await this.downloads.search({
             startedAfter: job.startedAt || job.createdAt,
           });
-          const match = candidates.find(
-            (item) =>
-              item.url === job.url &&
-              item.filename?.replaceAll("\\", "/").endsWith(job.path),
+          const match = candidates.find((item) =>
+            job.coverToken
+              ? item.url?.startsWith(
+                  "data:image/jpeg;dowlit=" + job.coverToken + ";base64,",
+                )
+              : item.url === job.url &&
+                item.filename?.replaceAll("\\", "/").endsWith(job.path),
           );
           if (match) {
             await this.applyItem(job, match);
@@ -362,6 +424,10 @@ export class DownloadQueue {
   async control(id, action) {
     const result = await this.serial(async () => {
       const job = await this.ensureOwned(id);
+      if (action === "cancel" || action === "pause") {
+        this.preparingCovers.get(id)?.abort();
+        this.preparingCovers.delete(id);
+      }
       if (action === "cancel") {
         if (
           job.downloadId != null &&

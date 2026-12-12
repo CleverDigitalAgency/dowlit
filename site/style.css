@@ -182,6 +182,23 @@ h1 em {
 .intro .meta {
   color: var(--pale);
 }
+.hall-shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--lime);
+  font-weight: 600;
+  text-decoration: none;
+  min-height: 2.75rem;
+}
+.hall-shortcut:hover {
+  text-decoration: underline;
+}
+.hall-shortcut span,
+.hall .button span {
+  font-size: 1.2em;
+  line-height: 1;
+}
 .shelf {
   position: relative;
   width: 100%;
@@ -386,6 +403,52 @@ h3 {
   font-weight: 600;
   margin-top: auto;
 }
+.hall {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+  align-items: center;
+  gap: clamp(1.75rem, 4vw, 3.5rem);
+  margin-bottom: 5.2rem;
+  padding: clamp(1.75rem, 3vw, 3rem);
+  border-radius: 1.25rem;
+  background:
+    radial-gradient(ellipse 58% 85% at 90% 52%, #7c5836, transparent),
+    #202f27;
+  color: #fffaf0;
+}
+.hall .label {
+  margin-bottom: 0.7rem;
+  color: #f8d69f;
+  font-size: 0.875rem;
+}
+.hall h2 {
+  font-size: clamp(2rem, 3.5vw, 3rem);
+}
+.hall-copy p:not(.label) {
+  color: #e0e8e0;
+  margin-top: 0.85rem;
+  text-wrap: pretty;
+}
+.hall .button {
+  margin-top: 1.45rem;
+}
+.hall-preview {
+  display: block;
+  border-radius: 0.75rem;
+  box-shadow:
+    0 0 0 1px #ffe6c644,
+    0 1.5rem 3rem -1rem #110b07b0;
+}
+.hall-preview:hover {
+  outline: 2px solid #f8d69f;
+  outline-offset: 3px;
+}
+.hall-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: inherit;
+}
 .tint {
   background: #eff4eb;
 }
@@ -463,6 +526,11 @@ details p {
   color: var(--pale);
   max-width: 33rem;
   margin-top: 1rem;
+}
+.source-download {
+  display: grid;
+  justify-items: center;
+  color: var(--pale);
 }
 .footnote {
   border-top: 1px solid #ffffff32;
@@ -545,6 +613,9 @@ details p {
   .features {
     gap: 2rem;
   }
+  .hall {
+    grid-template-columns: minmax(0, 9fr) minmax(0, 11fr);
+  }
   .position {
     padding: 0.85rem;
     gap: 0.7rem;
@@ -556,6 +627,7 @@ details p {
   }
   .hero-inner,
   .features,
+  .hall,
   .split {
     grid-template-columns: 1fr;
     gap: 2.5rem;
@@ -581,6 +653,14 @@ details p {
   .segment,
   .guide {
     padding-block: 3rem;
+  }
+  .hall {
+    margin-bottom: 3rem;
+    gap: 1.5rem;
+    padding: clamp(1.1rem, 5vw, 2.5rem);
+    background:
+      radial-gradient(ellipse 85% 40% at 65% 100%, #7c5836, transparent),
+      #202f27;
   }
   .cabinet-intro {
     display: block;

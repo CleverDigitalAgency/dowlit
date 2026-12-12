@@ -1,3 +1,4 @@
+import { coverJobUrl } from "../src/cover-source.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -65,6 +66,7 @@ async function harness(options = {}) {
     db: database,
     downloads: { checkFilePresence: async () => options.presence || "missing" },
     ...core,
+    coverJobUrl,
     crypto: webcrypto,
     settings,
     api: {
@@ -407,4 +409,151 @@ test("portable backups are adopted only when the matching file is physically pre
       assert.equal(records[0].localPath, "custom.epub");
     else assert.deepEqual(records, []);
   }
+});
+
+test("best preview and enqueue select qualities independently for each book and preserve every chapter", async () => {
+  const tracks = (file_type, id) => ({
+    file_type,
+    files: ["01", "02"].map((name, i) => ({
+      id: id + i,
+      filename: name + ".mp3",
+      size: 100,
+    })),
+  });
+  const low = tracks("standard_quality_mp3_64kbps", 10);
+  const h = await harness({
+    fetchFiles: async (id) =>
+      id === "10"
+        ? [
+            low,
+            tracks("standard_quality_mp3", 20),
+            {
+              file_type: "zip_with_mp3",
+              files: [{ id: 30, filename: "audio.zip", size: 200 }],
+            },
+            {
+              file_type: "mobile_version_mp4",
+              files: [
+                { id: 31, filename: "audio.m4b", size: 200 },
+                { id: 32, filename: "audio.m4a", size: 150 },
+              ],
+            },
+            tracks("introductory_fragment_mp3", 40),
+          ]
+        : id === "11"
+          ? [low]
+          : grouped(["fb2.zip", "epub", "a4.pdf"]),
+  });
+  for (const id of ["10", "11", "12"]) await h.database.put("books", book(id));
+  const options = { bestAudio: true, saveMetadata: true, saveCover: true };
+  const plan = await h.planDownload(["10", "11", "12"], options, {
+    refreshFormats: true,
+  });
+  const books = (id) =>
+    plan.files.filter((f) => f.bookId === id && !f.asset).map((f) => f.format);
+  assert.deepEqual(books("10"), ["mp3-128", "mp3-128", "m4b", "m4a"]);
+  assert.deepEqual(books("11"), ["mp3-64", "mp3-64"]);
+  assert.deepEqual(books("12"), ["fb2.zip", "epub", "a4.pdf"]);
+  assert.equal(plan.files.filter((f) => f.asset).length, 6);
+  assert.equal(plan.unavailable.length, 0);
+  assert.equal(new Set(plan.files.map((f) => f.path)).size, plan.files.length);
+  const full = await h.planDownload(["10"], { allFormats: true });
+  assert.equal(full.files.length, 7);
+  await h.enqueue([], undefined, plan.planId);
+  assert.deepEqual(h.queued, plan.files);
+  assert.equal(h.requests.length, 3);
+});
+
+test("a legacy M4A mislabeled M4B is recognized in cached plans without replacing its download identity", async () => {
+  const h = await harness();
+  const file = {
+    id: "5",
+    key: "5:mobile_version_mp4:m4b",
+    kind: "audio",
+    filename: "book.m4a",
+    format: "m4b",
+  };
+  await h.database.put(
+    "books",
+    book("10", { files: [file], formats: ["m4b"] }),
+  );
+  const [cached] = await h.loadFormats(["10"]);
+  assert.deepEqual(cached.formats, ["m4a"]);
+  const plan = await h.planDownload(["10"], { audioFormat: "m4a" });
+  assert.equal(plan.files[0].format, "m4a");
+  assert.equal(plan.files[0].fileKey, file.key);
+  assert.ok(plan.files[0].path.includes("/m4a/"));
+  assert.equal(h.requests.length, 0);
+});
+
+test("best preview switches independently from all, custom and preferences for the same selection", async () => {
+  const source = await readFile(
+    new URL("../src/library.js", import.meta.url),
+    "utf8",
+  );
+  const apply = source.slice(
+    source.indexOf("function applyPreviewMode()"),
+    source.indexOf("function renderCustomFormats()"),
+  );
+  const nodes = {
+    "preview-custom-formats": {},
+    "preview-mode-help": {},
+    "preview-format-options": { querySelectorAll: () => [] },
+  };
+  const next = new Function(
+    "$",
+    "previewBase",
+    "previewCustom",
+    `
+    let previewMode, previewOverrides;
+    ${apply}
+    return mode => {previewMode = mode; applyPreviewMode(); return previewOverrides;};
+  `,
+  )(
+    (id) => nodes[id],
+    { saveMetadata: true, saveCover: true },
+    { audioFormats: ["m4a"], textFormats: ["fb2.zip"] },
+  );
+  const assets = { saveMetadata: true, saveCover: true };
+  assert.deepEqual(next("all"), { ...assets, allFormats: true });
+  assert.deepEqual(next("best"), { ...assets, bestAudio: true });
+  assert.equal(nodes["preview-custom-formats"].hidden, true);
+  assert.match(nodes["preview-mode-help"].textContent, /M4B и M4A/);
+  assert.deepEqual(next("custom"), {
+    ...assets,
+    audioFormats: ["m4a"],
+    textFormats: ["fb2.zip"],
+  });
+  assert.equal(nodes["preview-custom-formats"].hidden, false);
+  assert.deepEqual(next("preferred"), assets);
+});
+
+test("cover is planned once per edition without a thumbnail, respecting opt-out and existing files", async () => {
+  const h = await harness({ settings: { saveCover: true } });
+  await h.database.put(
+    "books",
+    book("10", {
+      cover: "",
+      files: core.normalizeFiles(grouped(["epub", "pdf"])),
+    }),
+  );
+  const plan = await h.planDownload(["10"], { allFormats: true });
+  const covers = plan.files.filter((f) => f.format === "cover");
+  assert.equal(covers.length, 1);
+  assert.equal(covers[0].url, "https://cdn.litres.ru/pub/c/cover/10.jpg");
+  assert.ok(covers[0].path.endsWith("/cover.jpg"));
+  assert.equal(covers[0].asset, true);
+  const disabled = await h.planDownload(["10"], {
+    allFormats: true,
+    saveCover: false,
+  });
+  assert.ok(disabled.files.every((f) => f.format !== "cover"));
+  await h.database.put("files", {
+    key: covers[0].id,
+    accountId: "1",
+    state: "completed",
+    presence: "present",
+  });
+  const again = await h.planDownload(["10"], { allFormats: true });
+  assert.ok(again.files.every((f) => f.format !== "cover"));
 });

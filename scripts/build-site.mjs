@@ -20,6 +20,7 @@ if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid version");
 const assets = {
   "LICENSE.txt": "LICENSE",
   "icon.svg": "icons/icon.svg",
+  "hall.webp": "site/hall.webp",
   "cabinet.png": "site/cabinet.png",
   "tour-reader.png": "site/tour-reader.png",
   "tour-player.png": "site/tour-player.png",
@@ -29,6 +30,23 @@ const assets = {
   "style.css": "site/style.css",
   "site.js": "site/site.js",
 };
+// Only the standalone hall and its public runtime dependencies belong on Pages.
+for (const file of JSON.parse(read("scripts/source-files.json"))) {
+  if (file.startsWith("src/hall/")) assets[file.slice(4)] = file;
+}
+for (const file of [
+  "cabinet-icons.js",
+  "cabinet-art.js",
+  "wood.webp",
+  "pole.webp",
+  "reader-text.js",
+  "metadata-common.js",
+  "metadata-zip.js",
+  "vendor/fflate.js",
+  "vendor/fflate-LICENSE.txt",
+  "vendor/lucide-LICENSE.txt",
+])
+  assets[file] = "src/" + file;
 let size;
 for (const type of ["extension", "source"]) {
   const file = `dowlit-${type}-${version}.zip`;
@@ -144,8 +162,10 @@ for (const [name, html] of Object.entries(pages)) {
 }
 rmSync(dest, { recursive: true, force: true });
 mkdirSync(dest, { recursive: true });
-for (const [name, path] of Object.entries(assets))
+for (const [name, path] of Object.entries(assets)) {
+  mkdirSync(dirname(join(dest, name)), { recursive: true });
   copyFileSync(join(root, path), join(dest, name));
+}
 for (const [name, html] of Object.entries(pages))
   writeFileSync(join(dest, name), html);
 console.log(`Product page: ${join(dest, "index.html")}`);

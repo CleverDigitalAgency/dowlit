@@ -56,6 +56,10 @@ function publicUrl(value, fallback = "") {
   }
 }
 
+export function publicCoverUrl(value) {
+  return publicUrl(value).split(/[?#]/, 1)[0];
+}
+
 export function normalizeBook(raw, previous = {}) {
   const book = unwrap(raw);
   const id = String(book.id ?? previous.id ?? "");
@@ -108,7 +112,7 @@ export function normalizeBook(raw, previous = {}) {
         order: item.art_order ?? item.order ?? null,
       })),
     genres: strings(book.genres ?? previous.genres),
-    cover: publicUrl(book.cover_url ?? book.cover ?? previous.cover),
+    cover: publicCoverUrl(book.cover_url ?? book.cover ?? previous.cover),
     url: publicUrl(
       book.url ?? previous.url,
       `https://www.litres.ru/art/${encodeURIComponent(id)}/`,
@@ -182,6 +186,18 @@ function correctedFilename(filename, extension) {
     : `${filename}.${extension}`;
 }
 
+// Bitrates in the catalogue can be expressed in bit/s or kbit/s. A file's
+// byte length is not a quality measure, particularly for multi-part editions.
+function audioBitrate(source, group, fileType) {
+  const rate = number(
+    source.bitrate ?? source.bit_rate ?? group.bitrate ?? group.bit_rate,
+  );
+  if (rate) return Math.round(rate >= 8000 ? rate / 1000 : rate);
+  return number(
+    /(?:^|[_-])(\d{2,4})\s*k(?:bps)?(?:$|[_-])/i.exec(fileType)?.[1],
+  );
+}
+
 export function normalizeFiles(raw) {
   const groups = unwrap(raw);
   if (!Array.isArray(groups))
@@ -204,7 +220,9 @@ export function normalizeFiles(raw) {
           : "";
       if (extension && !/^[a-z0-9][a-z0-9.-]{0,30}$/.test(extension)) continue;
       const filename = correctedFilename(source.filename, extension);
-      const audio = AUDIO_TYPES[fileType];
+      const audio = Object.hasOwn(AUDIO_TYPES, fileType)
+        ? AUDIO_TYPES[fileType]
+        : null;
       const inferredText = TEXT_EXTENSIONS.find((ext) =>
         filename.toLowerCase().endsWith(`.${ext}`),
       );
@@ -214,13 +232,16 @@ export function normalizeFiles(raw) {
       // Unqualified ZIP entries in unknown groups are API placeholders, not an advertised format.
       if (!audio && !extension && !inferredText && !inferredAudio) continue;
       const kind = audio || inferredAudio ? "audio" : "text";
-      const format =
-        audio?.[0] ||
-        (inferredAudio === "mp3"
-          ? "mp3-128"
-          : inferredAudio
-            ? "m4b"
-            : extension || inferredText);
+      const bitrate =
+        kind === "audio" ? audioBitrate(source, group, fileType) : 0;
+      let format = audio?.[0] || extension || inferredText;
+      // The mobile_version_mp4 group can contain both .m4a and .m4b.
+      // Keep the actual container, including when there is no extension field.
+      if (inferredAudio === "m4a" || inferredAudio === "m4b")
+        format = inferredAudio;
+      else if (inferredAudio === "mp3")
+        format = bitrate ? "mp3-" + bitrate : audio?.[0] || "mp3-128";
+      else if (inferredAudio === "mp4") format = "m4b";
       if (!format) continue;
       const id = String(source.id);
       const key = `${encodeURIComponent(id)}:${encodeURIComponent(fileType)}:${encodeURIComponent(extension || format)}`;
@@ -231,12 +252,19 @@ export function normalizeFiles(raw) {
         key,
         fileType,
         format,
-        label: audio?.[1] || format.toUpperCase(),
+        label: audio?.[0] === format ? audio[1] : format.toUpperCase(),
         filename,
         size: number(source.size),
         kind,
-        fragment: /fragment|preview|sample/i.test(fileType),
+        fragment:
+          /fragment|preview|sample/i.test(fileType) ||
+          source.is_fragment === true ||
+          group.is_fragment === true ||
+          source.fragment === true ||
+          group.fragment === true,
         extension: extension || null,
+        ...(bitrate ? { bitrate } : {}),
+        ...(number(source.track) ? { track: number(source.track) } : {}),
       });
     }
   }
@@ -368,9 +396,96 @@ export function formatFilenameTemplate(book, file, template) {
   return `${safeSegment(rendered, 160)}${ext ? "." + ext : ""}`;
 }
 
+// Older catalogues stored M4A as M4B. Correct the projected format without
+// changing an existing file key, local path or the persisted download record.
+export function correctAudioFormats(book) {
+  const mislabeled = (file) =>
+    file.format === "m4b" && /\.m4a$/i.test(file.filename);
+  if (!book.files?.some(mislabeled)) return book;
+  const files = book.files.map((file) =>
+    mislabeled(file) ? { ...file, format: "m4a", label: "M4A" } : file,
+  );
+  return {
+    ...book,
+    files,
+    formats: [
+      ...new Set(files.filter((f) => !f.fragment).map((f) => f.format)),
+    ],
+  };
+}
+
+function partName(file) {
+  const stem = lower(file.filename)
+    .replace(/\.[^.]+$/, "")
+    .trim();
+  const track =
+    file.track ||
+    /^(?:глава|часть|chapter|track|part)?[ ._-]*(\d+)(?:$|[ ._-]+[^\d ._-])/u.exec(
+      stem,
+    )?.[1];
+  return track != null ? "#" + Number(track) : stem;
+}
+
+function bestAudio(files) {
+  const keep = new Set();
+  const byFormat = new Map();
+  const archives = [];
+  for (const file of files) {
+    if (file.kind !== "audio") {
+      keep.add(file);
+      continue;
+    }
+    if (file.format === "mp3-zip") {
+      archives.push(file);
+      continue;
+    }
+    const variant = /^(.+?)-(\d+)$/.exec(file.format);
+    const format = variant?.[1] || file.format;
+    if (!byFormat.has(format)) byFormat.set(format, new Map());
+    const variants = byFormat.get(format);
+    const bitrate = number(file.bitrate) || number(variant?.[2]);
+    if (!variants.has(bitrate)) variants.set(bitrate, []);
+    variants.get(bitrate).push(file);
+  }
+  if (!byFormat.has("mp3")) for (const file of archives) keep.add(file);
+  for (const variants of byFormat.values()) {
+    const tiers = [...variants.entries()]
+      .sort(([a], [b]) => b - a)
+      .map(([, parts]) => ({ parts, names: new Set(parts.map(partName)) }));
+    // Compare whole editions, not individual file sizes. A complete lower
+    // tier is preferable to a truncated one. If no tier is complete, fill
+    // only the missing chapters and preserve every part of the best edition.
+    const names = tiers.flatMap((tier) => [...tier.names]);
+    const allParts = new Set(names);
+    // Some encodings use unrelated filenames. Compare counts only when
+    // neither ordinal numbers nor shared chapter names can identify parts.
+    const comparable =
+      names.every((name) => name.startsWith("#")) ||
+      allParts.size < names.length;
+    const maxCount = Math.max(...tiers.map((tier) => tier.parts.length));
+    const complete = tiers.find(
+      (tier) =>
+        tier.parts.length === maxCount &&
+        (!comparable || tier.names.size === allParts.size),
+    );
+    if (complete) {
+      for (const file of complete.parts) keep.add(file);
+    } else {
+      const covered = new Set();
+      for (const { parts, names } of tiers) {
+        for (const file of parts)
+          if (!covered.has(partName(file))) keep.add(file);
+        for (const name of names) covered.add(name);
+      }
+    }
+  }
+  return files.filter((file) => keep.has(file));
+}
+
 export function selectFiles(book, settings = {}) {
   const files = (book.files || []).filter((file) => !file.fragment);
   if (settings.allFormats) return files;
+  if (settings.bestAudio) return bestAudio(files);
   const textFormats = Array.isArray(settings.textFormats)
     ? settings.textFormats
     : ["epub"];

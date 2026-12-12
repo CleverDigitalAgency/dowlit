@@ -54,6 +54,65 @@ const hasBooks = async () => {
   await p.waitForSelector(".audio .case");
   await p.waitForSelector(".texts .volume");
 };
+async function checkHall(folder, title, audio) {
+  await top("view");
+  const [hall] = await Promise.all([
+    ctx.waitForEvent("page", { timeout: 15000 }),
+    sheet("hall"),
+  ]);
+  try {
+    hall.on("pageerror", (e) => errors.push(e.message));
+    await hall.waitForURL(new URL("hall/index.html#cabinet", p.url()).href, {
+      timeout: 15000,
+    });
+    await hall.waitForSelector(
+      'body[data-ready="yes"], body[data-ready="list"]',
+      {
+        timeout: 20000,
+      },
+    );
+    await hall.locator("#folder-name").filter({ hasText: folder }).waitFor();
+    await hall.locator('[data-act="search"]').click();
+    await hall.locator(".find input").fill(title);
+    await hall.locator("#results .result").filter({ hasText: title }).click();
+    // WebGL highlights the book on its shelf. The list opens the card directly.
+    const card = hall.locator("#sheet[open] .book");
+    if (!(await hall.locator("body.fallback").count())) {
+      // The focus ring is transparent to mouse input. Click the book on the canvas.
+      const marker = hall.locator("#found-book.in-view");
+      await marker.waitFor({ timeout: 15000 });
+      const rect = await marker.boundingBox();
+      await hall.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    }
+    await card.waitFor();
+    assert.equal(await card.locator("h3").textContent(), title);
+    const open = card.locator('[data-act="open"]');
+    assert.equal(await open.innerText(), audio ? "Слушать" : "Читать");
+    await open.click();
+    if (audio) {
+      await hall.waitForSelector(
+        '#console [data-act="play"][data-glyph="Pause"]',
+      );
+      await hall.waitForFunction(
+        () => Number(document.querySelector("#seek").value) > 0,
+      );
+      await hall.locator('#console [data-act="play"]').click();
+    } else {
+      await hall
+        .getByText(/За окном шёл снег/)
+        .first()
+        .waitFor();
+    }
+    console.log(
+      "Hall opens local " +
+        (audio ? "audio" : "text") +
+        " from active folder OK",
+    );
+  } finally {
+    await hall.close();
+    await p.bringToFront();
+  }
+}
 async function sqlite() {
   return p.evaluate(async () => {
     const root = await (
@@ -200,6 +259,7 @@ try {
   await screenshot("room-player");
   await top("cabinet");
   console.log("Audio, timer, bookmark and LitRes transition OK");
+  await checkHall("Моя коллекция", "На краю света", true);
   await top("search");
   await p.fill(".q input", "далекая звезда");
   await sheet("filter:1");
@@ -338,6 +398,8 @@ try {
     return (await db.get("meta", "local-library-root")).name;
   });
   assert.equal(destination, "Моя коллекция");
+  // The hall follows the active cabinet folder even when downloads go elsewhere.
+  await checkHall("В дорогу", "Другая книга", false);
   await top("roots");
   await sheet("default");
   await p.waitForSelector("dialog", { state: "hidden" });

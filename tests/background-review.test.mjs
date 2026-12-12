@@ -1,3 +1,4 @@
+import { coverJobUrl } from "../src/cover-source.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -75,6 +76,7 @@ async function backgroundHarness(database, folderLookup, configure) {
     db: database,
     api: { getAccount: async () => values.activeAccount },
     ...core,
+    coverJobUrl,
     DownloadQueue,
     LibrarySync,
     DownloadRouter,

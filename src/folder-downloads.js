@@ -1,3 +1,4 @@
+import { bestCover, isCoverJob } from "./cover-source.js";
 import {
   validateRelativePath,
   resolveFile,
@@ -359,6 +360,7 @@ export async function startFolderDownload(
   } = {},
 ) {
   const info = await identity(job);
+  const cover = isCoverJob(job);
   if (!root || root.kind !== "directory")
     throw failure("PERMISSION", "Выберите рабочую папку");
   if ((await root.queryPermission({ mode: "readwrite" })) !== "granted")
@@ -408,7 +410,8 @@ export async function startFolderDownload(
     // Without an entity validator, do not combine bytes from two requests.
     if (
       offset &&
-      ((!receipt.etag && !receipt.lastModified) ||
+      (cover ||
+        (!receipt.etag && !receipt.lastModified) ||
         info.url.protocol === "data:")
     )
       offset = 0;
@@ -460,18 +463,34 @@ export async function startFolderDownload(
       }
       timeout(connectTimeoutMs);
       try {
-        response = await abortable(
-          fetchImpl(info.url.href, {
-            headers: requestHeaders,
-            cache: "no-store",
-            credentials: info.asset ? "omit" : "include",
-            redirect: info.asset ? "follow" : "error",
+        if (cover) {
+          // Resolve before creating the part file. A fallback can change both
+          // the representation and its length, so never resume across sources.
+          const { blob } = await bestCover(job.bookId, job.url, {
+            fetchImpl,
             signal: controller.signal,
-          }),
-          controller.signal,
-        );
+          });
+          response = new Response(blob, {
+            headers: {
+              "Content-Type": blob.type,
+              "Content-Length": String(blob.size),
+            },
+          });
+        } else {
+          response = await abortable(
+            fetchImpl(info.url.href, {
+              headers: requestHeaders,
+              cache: "no-store",
+              credentials: info.asset ? "omit" : "include",
+              redirect: info.asset ? "follow" : "error",
+              signal: controller.signal,
+            }),
+            controller.signal,
+          );
+        }
       } catch (error) {
         if (controller.signal.aborted) throw controller.signal.reason;
+        if (cover) throw error;
         throw failure(
           "NETWORK",
           "Не удалось загрузить файл. Проверьте сеть; перенаправление защищённой ссылки не поддерживается.",

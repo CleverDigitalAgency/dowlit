@@ -1,5 +1,10 @@
 import { listening } from "./listening.js";
-import { filterBooks, formatBytes, formatDuration } from "./core.js";
+import {
+  publicCoverUrl,
+  filterBooks,
+  formatBytes,
+  formatDuration,
+} from "./core.js";
 import { startLocalProcessing } from "./postprocess.js";
 import { createFolderAddress, storedPath } from "./folder-address.js";
 import {
@@ -108,6 +113,7 @@ const formatLabels = {
   "mp3-128": "MP3 · 128 кбит/с",
   "mp3-64": "MP3 · 64 кбит/с",
   m4b: "M4B",
+  m4a: "M4A",
 };
 const statusLabels = {
   new: "Новое",
@@ -677,13 +683,13 @@ function renderCatalog() {
   $("sort").value = filters.sort;
 }
 function cover(book) {
-  const src = safeUrl(book.cover);
+  const src = publicCoverUrl(book.cover);
   if (src) {
     const img = node("img", "book-cover");
-    img.src = src;
     img.alt = `Обложка: ${book.title}`;
     img.loading = "lazy";
     img.referrerPolicy = "no-referrer";
+    img.src = src;
     img.addEventListener(
       "error",
       () => img.replaceWith(cover({ ...book, cover: "" })),
@@ -1060,7 +1066,7 @@ function renderSettings() {
     form.elements[name].checked = !!s[name];
   $("settings-text-formats").replaceChildren(
     ...Object.entries(formatLabels)
-      .filter(([f]) => !f.startsWith("mp3") && f !== "m4b")
+      .filter(([f]) => !isKnownAudioFormat(f))
       .map(([value, label]) => {
         const el = node("label");
         const cb = node("input");
@@ -1276,8 +1282,7 @@ function renderDetail(book) {
   for (const [format, files] of byFormat) {
     const label = node("label", "format-option"),
       cb = node("input");
-    const audio =
-      files[0].kind === "audio" || format.startsWith("mp3") || format === "m4b";
+    const audio = files[0].kind === "audio" || isKnownAudioFormat(format);
     cb.type = "checkbox";
     cb.name = audio ? "detailAudio" : "detailText";
     cb.value = format;
@@ -1346,10 +1351,12 @@ function customFormatSelection(overrides = null) {
       : [...text],
   };
 }
+function isKnownAudioFormat(format) {
+  return format.startsWith("mp3") || format === "m4b" || format === "m4a";
+}
 function isAudioFormat(format) {
   return (
-    format.startsWith("mp3") ||
-    format === "m4b" ||
+    isKnownAudioFormat(format) ||
     previewIds.some((id) =>
       state.books
         .find((b) => String(b.id) === id)
@@ -1358,21 +1365,22 @@ function isAudioFormat(format) {
   );
 }
 function applyPreviewMode() {
-  previewOverrides = {
-    ...previewBase,
-    ...(previewMode === "all"
-      ? { allFormats: true }
-      : previewMode === "custom"
-        ? previewCustom
-        : {}),
+  const overrides = {
+    all: { allFormats: true },
+    best: { bestAudio: true },
+    custom: previewCustom,
+    preferred: {},
   };
+  previewOverrides = { ...previewBase, ...overrides[previewMode] };
   $("preview-custom-formats").hidden = previewMode !== "custom";
-  $("preview-mode-help").textContent =
-    previewMode === "all"
-      ? "Все доступные полные файлы каждой книги, включая разные качества аудио. Фрагменты исключены."
-      : previewMode === "custom"
-        ? "Можно выбрать несколько текстовых и аудиоформатов. Если у книги их нет, она появится в списке недоступных."
-        : "Используем ваши форматы из настроек. Если выбранного формата нет, покажем это перед загрузкой.";
+  $("preview-mode-help").textContent = {
+    all: "Все доступные полные файлы каждой книги, включая разные качества аудио. Фрагменты исключены.",
+    best: "Все полные текстовые форматы и все части MP3, M4B и M4A в лучшем доступном качестве для каждого формата. ZIP с MP3 добавим, только если нет отдельных MP3.",
+    custom:
+      "Можно выбрать несколько текстовых и аудиоформатов. Если у книги их нет, она появится в списке недоступных.",
+    preferred:
+      "Используем ваши форматы из настроек. Если выбранного формата нет, покажем это перед загрузкой.",
+  }[previewMode];
   $("preview-format-options")
     .querySelectorAll(".preview-mode")
     .forEach((label) =>
@@ -1603,7 +1611,8 @@ async function openPreview(ids, overrides = null, scope = "selection") {
         : "Выбрать форматы",
       "Один или несколько",
     ],
-    ["all", "Все доступные", "Полные версии книг"],
+    ["best", "Все тексты + лучшее аудио", "По одной версии каждого формата"],
+    ["all", "Все доступные", "Включая все варианты качества"],
   ]) {
     const wrap = node("label", "preview-mode"),
       input = node("input"),

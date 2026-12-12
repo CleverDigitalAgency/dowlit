@@ -1831,6 +1831,16 @@ async function handle(action) {
         );
       break;
     }
+    case "hall": {
+      close();
+      if (rootId) localStorage.setItem("cabinet-root", rootId);
+      await chrome.tabs.create({
+        url:
+          chrome.runtime.getURL("src/hall/index.html") +
+          (rootId ? "#cabinet" : ""),
+      });
+      break;
+    }
     case "view":
       panel(
         "view",
@@ -1854,7 +1864,19 @@ async function handle(action) {
                 (mode === layout ? icon("Check") : ""),
             ),
           )
-          .join(""),
+          .join("") +
+          button(
+            "hall",
+            "LibraryBig",
+            "Открыть 3D-зал",
+            "option",
+            "<span><strong>3D-зал · бета</strong><small>" +
+              (rootId
+                ? "Текущая папка в новой вкладке. Закладки и история хранятся отдельно."
+                : "Посмотреть зал с примерами в новой вкладке") +
+              "</small></span>" +
+              icon("ArrowUpRight"),
+          ),
       );
       break;
     case "layout":

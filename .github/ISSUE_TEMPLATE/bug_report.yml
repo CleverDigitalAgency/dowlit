@@ -11,7 +11,7 @@ body:
     attributes:
       label: Версии Dowlit, Chrome и операционной системы
       description: Версия расширения указана на странице chrome://extensions. Для CLI укажите версию Node.js вместо Chrome.
-      placeholder: Dowlit 1.5.0, Chrome 135, Windows 11
+      placeholder: Dowlit 1.7.0, Chrome 135, Windows 11
     validations:
       required: true
   - type: textarea

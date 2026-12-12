@@ -263,3 +263,101 @@ test("resume respects the same concurrency limit as fresh downloads", async () =
   );
   assert.equal((await h.database.get("jobs", "1:2:1")).status, "queued");
 });
+
+function coverFixture(t) {
+  const h = harness();
+  const job = {
+    ...h.entry("cover"),
+    asset: true,
+    format: "cover",
+    size: 0,
+    filename: "cover.jpg",
+    path: "LitRes/Book/cover.jpg",
+    url: "https://cdn.litres.ru/pub/c/cover_415/2",
+  };
+  const original = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "createImageBitmap",
+  );
+  globalThis.createImageBitmap = async () => ({
+    width: 800,
+    height: 800,
+    close() {},
+  });
+  t.after(() => {
+    if (original)
+      Object.defineProperty(globalThis, "createImageBitmap", original);
+    else delete globalThis.createImageBitmap;
+  });
+  return { ...h, job };
+}
+
+test("native Chrome downloads use validated cover bytes and recover from truncated URLs", async (t) => {
+  const h = coverFixture(t);
+  const bytes = new Uint8Array(56001);
+  bytes.set([255, 216, 255]);
+  bytes[bytes.length - 1] = 217;
+  const network = t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(bytes, { headers: { "Content-Type": "image/jpeg" } }),
+  );
+  await h.queue.enqueue([h.job]);
+  await h.settle();
+  assert.equal(network.mock.callCount(), 1);
+  const [url, options] = network.mock.calls[0].arguments;
+  assert.equal(url, "https://cdn.litres.ru/pub/c/cover/2.jpg");
+  assert.equal(options.credentials, "omit");
+  const item = h.items.get(1);
+  const saved = await h.database.get("jobs", h.job.id);
+  assert.equal(saved.status, "downloading");
+  assert.equal(saved.size, bytes.length);
+  assert.equal(saved.url, h.job.url);
+  assert.ok(
+    item.url.startsWith(
+      "data:image/jpeg;dowlit=" + saved.coverToken + ";base64,",
+    ),
+  );
+  assert.deepEqual(
+    Buffer.from(item.url.split(",")[1], "base64"),
+    Buffer.from(bytes),
+  );
+  Object.assign(item, {
+    url: item.url.slice(0, 8191),
+    state: "complete",
+    fileSize: bytes.length,
+    mime: "image/jpeg",
+  });
+  await h.database.put("jobs", {
+    ...saved,
+    downloadId: null,
+    status: "starting",
+  });
+  await h.queue.reconcile();
+  await h.settle();
+  assert.equal((await h.database.get("jobs", h.job.id)).status, "completed");
+  assert.equal(h.items.size, 1);
+});
+test("cancelling an unresolved cover never starts a browser download or stalls the queue", async (t) => {
+  const h = coverFixture(t);
+  let signal;
+  t.mock.method(globalThis, "fetch", (_, options) => {
+    signal = options.signal;
+    return new Promise((_, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      }),
+    );
+  });
+  await h.queue.enqueue([h.job, h.entry(1)]);
+  await h.settle();
+  assert.equal(h.items.size, 1);
+  await h.queue.reconcile();
+  assert.equal((await h.database.get("jobs", h.job.id)).status, "starting");
+  await h.queue.control(h.job.id, "cancel");
+  await h.settle();
+  assert.ok(signal.aborted);
+  assert.equal(h.items.size, 1);
+  assert.equal((await h.database.get("jobs", h.job.id)).status, "cancelled");
+});

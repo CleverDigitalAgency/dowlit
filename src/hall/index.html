@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>Dowlit · Библиотечный зал</title>
+    <meta name="color-scheme" content="dark light" />
+    <link rel="stylesheet" href="main.css" />
+    <link rel="stylesheet" href="read.css" />
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <header id="top"></header>
+    <main id="room">
+      <canvas
+        id="stage"
+        aria-label="Объёмная библиотека. Два пальца перемещают камеру вдоль стены, нажатие на книгу открывает карточку. Для доступа с клавиатуры нажмите поиск."
+      ></canvas>
+      <button id="found-book" type="button" hidden><span aria-hidden="true"></span></button>
+      <div id="catalog" hidden></div>
+      <div id="tools"></div>
+      <section id="console" aria-label="Аудиоплеер"></section>
+      <div id="loading" role="status">Открываем библиотеку…</div>
+    </main>
+    <div id="hint" hidden></div>
+    <div id="toast" hidden role="status"></div>
+    <dialog id="sheet" aria-labelledby="sheet-title">
+      <header>
+        <h2 id="sheet-title"></h2>
+        <button data-act="close" aria-label="Закрыть"></button>
+      </header>
+      <div id="content"></div>
+    </dialog>
+    <input
+      hidden
+      id="audio-input"
+      type="file"
+      multiple
+      accept=".mp3,.m4a,.m4b,.mp4,.flac,.aac,.ogg,.opus,.wav,.txt,.fb2,.epub,.pdf,.oga,.weba,.webm"
+    />
+    <input hidden id="root-input" type="file" webkitdirectory multiple />
+    <input hidden id="catalog-input" type="file" accept=".json" />
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

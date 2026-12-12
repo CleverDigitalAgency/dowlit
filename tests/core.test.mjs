@@ -12,6 +12,16 @@ import {
   formatDuration,
 } from "../src/core.js";
 
+test("обложка не переносит параметры ссылки и чужие домены в каталог", () => {
+  const cover = (url) => normalizeBook({ id: 123, cover_url: url }).cover;
+  assert.equal(
+    cover("/images/cover.jpg?key=sample#fragment"),
+    "https://www.litres.ru/images/cover.jpg",
+  );
+  assert.equal(cover("https://litres.ru.example.org/image.jpg"), "");
+  assert.equal(cover("https://user@example.litres.ru/cover.jpg"), "");
+});
+
 const grouped = {
   payload: {
     data: [
@@ -550,4 +560,114 @@ test("multiple audio formats and full backups include every full file without fr
   );
   assert.ok(path.startsWith("Author/Book [10]/"));
   assert.ok(!path.startsWith("LitRes/"));
+});
+
+test("best audio keeps every full text and each container at its best complete bitrate", () => {
+  let id = 0;
+  const pair = (file_type, extension, bitrate) => ({
+    file_type,
+    bitrate,
+    files: ["01", "02"].map((part) => ({
+      id: ++id,
+      filename: part + "." + extension,
+      size: id * 10,
+    })),
+  });
+  const files = normalizeFiles([
+    ...grouped.payload.data,
+    pair("standard_quality_mp3_64kbps", "mp3"),
+    pair("standard_quality_mp3", "mp3"),
+    pair("zip_with_mp3", "zip"),
+    pair("mobile_version_mp4", "M4A", 192000),
+    pair("mobile_version_mp4", "M4A", 64000),
+    pair("mobile_version_mp4", "m4b", 80),
+    pair("mobile_version_mp4", "m4b", 256),
+    pair("introductory_fragment_mp3", "mp3", 320),
+    pair("preview_epub", "epub"),
+    { ...pair("external", "epub"), is_fragment: true },
+    {
+      file_type: "external",
+      files: [{ id: ++id, filename: "rare.zip", extension: "azw3" }],
+    },
+  ]);
+  const before = structuredClone(files);
+  const selected = selectFiles(
+    { files },
+    { bestAudio: true, textFormats: [], audioFormats: [] },
+  );
+  assert.equal(selected.filter((f) => f.kind === "text").length, 10);
+  assert.deepEqual(
+    selected
+      .filter((f) => f.kind === "audio")
+      .map((f) => [f.format, f.bitrate]),
+    [
+      ["mp3-128", undefined],
+      ["mp3-128", undefined],
+      ["m4a", 192],
+      ["m4a", 192],
+      ["m4b", 256],
+      ["m4b", 256],
+    ],
+  );
+  assert.equal(selected.at(-1).format, "azw3");
+  assert.equal(selectFiles({ files }, { allFormats: true }).length, 24);
+  assert.deepEqual(files, before);
+});
+
+test("M4A and M4B stay independently selectable under the same mobile file type and id", () => {
+  const files = normalizeFiles([
+    {
+      file_type: "mobile_version_mp4",
+      files: [
+        { id: 1, filename: "whole.M4A" },
+        { id: 1, filename: "whole.m4b" },
+        { id: 2, filename: "second.zip", extension: ".M4A" },
+      ],
+    },
+  ]);
+  assert.equal(new Set(files.map((f) => f.key)).size, 3);
+  assert.deepEqual(
+    files.map((f) => f.format),
+    ["m4a", "m4b", "m4a"],
+  );
+  assert.deepEqual(
+    selectFiles({ files }, { audioFormat: "m4a" }).map((f) => f.filename),
+    ["whole.M4A", "second.m4a"],
+  );
+  assert.deepEqual(
+    selectFiles({ files }, { audioFormat: "m4b" }).map((f) => f.filename),
+    ["whole.m4b"],
+  );
+});
+
+test("best audio compares complete sets, preserves unique chapters and falls back to MP3 ZIP only as needed", () => {
+  const zip = { kind: "audio", format: "mp3-zip", filename: "a.zip" };
+  const track = (n, rate) => ({
+    kind: "audio",
+    format: "mp3-" + rate,
+    filename: n + ".mp3",
+  });
+  const best = (...files) => selectFiles({ files }, { bestAudio: true });
+  const low = [track(1, 64), track(2, 64), track(3, 64)];
+  const high = [track(1, 128), track(2, 128)];
+  assert.deepEqual(best(zip, ...high, ...low), low);
+  assert.deepEqual(best(zip, ...high, low[1], low[2]), [...high, low[2]]);
+  const prologue = track("Пролог", 128),
+    epilogue = track("Эпилог", 64);
+  assert.deepEqual(best(prologue, high[0], low[0], epilogue), [
+    prologue,
+    high[0],
+    epilogue,
+  ]);
+  assert.deepEqual(best(zip, ...high, track(1, 320), track(2, 320)), [
+    track(1, 320),
+    track(2, 320),
+  ]);
+  assert.deepEqual(best(zip, ...low), low);
+  assert.deepEqual(best(zip, { ...high[0], fragment: true }), [zip]);
+  assert.deepEqual(best(zip, { ...zip, filename: "b.zip" }), [
+    zip,
+    { ...zip, filename: "b.zip" },
+  ]);
+  assert.deepEqual(best(...high.map((f) => ({ ...f, fragment: true }))), []);
 });

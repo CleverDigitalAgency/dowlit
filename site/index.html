@@ -54,7 +54,13 @@
                 download
                 >Скачать для Chrome</a
               >
-              <a class="plain" href="#features">Посмотреть, как работает</a>
+              <a
+                class="hall-shortcut"
+                href="hall/index.html"
+                target="_blank"
+                rel="noopener"
+                >Попробовать 3D-зал <span aria-hidden="true">↗</span></a
+              >
             </div>
             <p class="meta">Бесплатно · ZIP, {{size}} · версия {{version}}</p>
           </div>
@@ -433,9 +439,10 @@
             </svg>
             <h3>Скачать из ЛитРес</h3>
             <p>
-              Найдите покупки по автору, чтецу или названию. Отберите аудиокниги
-              или электронные книги. Скачайте выбранные издания или весь каталог
-              во всех доступных форматах с обложками.
+              Найдите покупки по автору, чтецу или названию. Скачайте
+              отдельные книги или весь каталог. Выберите все форматы
+              или режим «Все тексты + лучшее аудио». Для обложки Dowlit
+              выберет доступное изображение с наибольшим разрешением.
             </p>
             <a href="guide.html#download">Скачивание и форматы</a>
           </article>
@@ -465,6 +472,45 @@
             <a href="guide.html#portable">Перенос на другой компьютер</a>
           </article>
         </div>
+      </section>
+      <section class="wrap hall" id="hall" aria-labelledby="hall-title">
+        <div class="hall-copy">
+          <p class="label">Эксперимент · без установки и аккаунта</p>
+          <h2 id="hall-title">Библиотека в 3D</h2>
+          <p>
+            Проведите двумя пальцами по трекпаду, чтобы пройти вдоль
+            шкафов. Выберите автора в меню «Полки», и камера покажет
+            его книги.
+          </p>
+          <p>
+            В пробной коллекции есть книги и музыкальные примеры.
+            Чтобы почитать или послушать свои книги, откройте папку
+            на компьютере.
+          </p>
+          <a
+            class="button primary"
+            href="hall/index.html"
+            target="_blank"
+            rel="noopener"
+            >Открыть 3D-зал <span aria-hidden="true">↗</span></a
+          >
+          <p class="meta">Зал хранит историю отдельно от кабинета расширения.</p>
+        </div>
+        <a
+          class="hall-preview"
+          href="hall/index.html"
+          target="_blank"
+          rel="noopener"
+          aria-label="Открыть демонстрационную библиотеку в новой вкладке"
+        >
+          <img
+            src="hall.webp"
+            width="1512"
+            height="828"
+            loading="lazy"
+            alt="Деревянные шкафы с книгами, пластинками и проигрывателем в 3D-зале"
+          />
+        </a>
       </section>
       <section class="tint" id="install">
         <div class="wrap segment split">
@@ -559,6 +605,22 @@
             </p>
           </details>
           <details>
+            <summary>Как скачать аудиокниги в лучшем качестве?</summary>
+            <p>
+              В окне скачивания выберите «Все тексты + лучшее аудио».
+              Dowlit сохранит все доступные текстовые форматы, а для MP3,
+              M4A и M4B отдельно выберет самое высокое качество, в котором
+              есть все части книги. Для копии со всеми вариантами качества
+              выберите «Все доступные».
+            </p>
+            <p>
+              По умолчанию в папке книги сохраняется <code>cover.jpg</code>.
+              Dowlit проверяет оригинал и варианты из каталога. Сохранённые
+              обложки остаются на месте.
+              <a href="guide.html#download">Подробнее о скачивании</a>
+            </p>
+          </details>
+          <details>
             <summary>Как изменить папку для загрузок?</summary>
             <p>
               Первая папка, подключённая в пустом кабинете, становится основной
@@ -611,12 +673,17 @@
               документация и эта страница.
             </p>
           </div>
-          <a
-            class="button outline"
-            href="dowlit-source-{{version}}.zip"
-            download
-            >Скачать исходники · ZIP</a
-          >
+          <div class="source-download">
+            <a
+              class="button outline"
+              href="dowlit-source-{{version}}.zip"
+              download
+              >Скачать исходники · ZIP</a
+            >
+            <a class="meta" href="dowlit-source-{{version}}.zip.sha256" download
+              >SHA-256 исходников</a
+            >
+          </div>
         </div>
         <div class="footnote">
           <span

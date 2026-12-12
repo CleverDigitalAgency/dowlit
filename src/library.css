@@ -3179,7 +3179,7 @@ dialog::backdrop {
   margin-bottom: 12px;
 }
 .preview-format-options .preview-mode {
-  flex: 1 1 155px;
+  flex: 1 1 calc(50% - 5px);
   align-self: stretch;
   border: 1px solid var(--border);
   background: white;

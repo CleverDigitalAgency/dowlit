@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Dowlit — домашняя библиотека и ЛитРес",
   "short_name": "dowlit",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Офлайн-библиотека, читалка и аудиоплеер с закладками. Скачивание ваших книг ЛитРес, теги, обложки и резервные копии.",
   "minimum_chrome_version": "120",
   "permissions": [
