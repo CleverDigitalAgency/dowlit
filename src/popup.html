@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="theme.js"></script>
+    <title>dowlit</title>
+    <style>
+      :root {
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+        color: #213a2d;
+        background: #f7f8f3;
+        font-size: 12px;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        width: 350px;
+      }
+      button,
+      a {
+        font: inherit;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      button {
+        color: inherit;
+      }
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+      button:focus-visible,
+      a:focus-visible {
+        outline: 3px solid #a1bc75;
+        outline-offset: 3px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 21px 24px;
+        background: #163d32;
+        color: #fff;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 28px;
+        letter-spacing: -1.2px;
+        font-weight: 700;
+      }
+      .brand-mark {
+        background: #d3ed8a;
+        color: #163d32;
+        width: 31px;
+        height: 34px;
+        display: grid;
+        place-items: center;
+        border-radius: 9px;
+        font-size: 23px;
+        letter-spacing: -4px;
+        padding-right: 4px;
+        transform: rotate(-5deg);
+      }
+      .header-note {
+        font-size: 9px;
+        line-height: 1.6;
+        color: #a4bda7;
+        text-align: right;
+      }
+      .body {
+        padding: 22px 24px;
+      }
+      .eyebrow {
+        font-size: 8px;
+        letter-spacing: 1.5px;
+        color: #8a9a7f;
+        margin-bottom: 7px;
+      }
+      .title {
+        font-size: 21px;
+        font-weight: 600;
+        letter-spacing: -0.6px;
+        line-height: 1.25;
+        margin: 0 0 10px;
+      }
+      .description {
+        font-size: 11px;
+        color: #7f8c75;
+        line-height: 1.7;
+        margin: 0 0 18px;
+      }
+      .button {
+        display: flex;
+        gap: 8px;
+        justify-content: center;
+        align-items: center;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 12px;
+        width: 100%;
+        font-size: 11px;
+        font-weight: 550;
+        background: #163d32;
+        color: #f7fbef;
+        min-height: 40px;
+      }
+      .button:hover:not(:disabled) {
+        background: #275640;
+      }
+      .button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .button.secondary {
+        background: transparent;
+        color: #4f6840;
+        border-color: #d9e2cf;
+        margin-top: 9px;
+      }
+      .button.secondary:hover {
+        background: #edf3e4;
+      }
+      .button svg {
+        width: 16px;
+        height: 16px;
+        flex-shrink: 0;
+      }
+      .stats {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        gap: 8px;
+        margin: 19px 0;
+      }
+      .stat {
+        padding: 12px 9px;
+        border: 1px solid #e0e7d7;
+        border-radius: 9px;
+        background: white;
+      }
+      .stat strong {
+        font-size: 24px;
+        line-height: 1.2;
+        font-weight: 550;
+        display: block;
+        letter-spacing: -1px;
+      }
+      .stat span {
+        display: block;
+        font-size: 9px;
+        color: #8a9780;
+        margin-top: 5px;
+      }
+      .stat.new {
+        background: #edf3e1;
+      }
+      .account {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 10px;
+        color: #829273;
+        margin-bottom: 6px;
+      }
+      .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #89a75f;
+      }
+      .account-label {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .queue {
+        border: 1px solid #e1e7d8;
+        border-radius: 8px;
+        padding: 12px;
+        margin: 15px 0;
+        background: white;
+      }
+      .queue-top {
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 10px;
+      }
+      .queue-top strong {
+        font-weight: 500;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 190px;
+      }
+      .queue-top span {
+        font-size: 9px;
+        color: #8c9982;
+      }
+      .track {
+        height: 4px;
+        background: #eef2e7;
+        border-radius: 4px;
+        overflow: hidden;
+        margin-top: 10px;
+      }
+      .track span {
+        display: block;
+        background: #a0bc72;
+        height: 100%;
+        width: 0;
+      }
+      .queue-meta {
+        display: flex;
+        justify-content: space-between;
+        color: #9aa58d;
+        font-size: 8px;
+        margin-top: 7px;
+      }
+      .last-sync {
+        font-size: 9px;
+        color: #99a58e;
+        margin: 10px 0 15px;
+        text-align: center;
+      }
+      .links {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-top: 1px solid #e2e8d8;
+        margin-top: 20px;
+        padding-top: 14px;
+      }
+      .link {
+        border: 0;
+        background: none;
+        padding: 2px 0;
+        color: #7e9270;
+        font-size: 10px;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .link:hover {
+        color: #163d32;
+      }
+      .link svg {
+        height: 13px;
+        width: 13px;
+      }
+      .error {
+        background: #fff0e6;
+        color: #9a5a3e;
+        font-size: 10px;
+        line-height: 1.6;
+        border: 1px solid #edd8c6;
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin-bottom: 12px;
+      }
+      .privacy {
+        font-size: 9px;
+        color: #a0aa94;
+        line-height: 1.6;
+        margin: 13px 0 0;
+        text-align: center;
+      }
+      .loading {
+        padding: 40px 20px;
+        text-align: center;
+        color: #8a9b7d;
+        font-size: 11px;
+      }
+      .spinner {
+        display: block;
+        margin: 0 auto 12px;
+        width: 21px;
+        height: 21px;
+        border: 2px solid #dce5cf;
+        border-top-color: #63804d;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .spinner {
+          animation: none;
+        }
+      }
+      .auth-note {
+        background: #f7ecd4;
+        border: 1px solid #e6d7af;
+        border-radius: 9px;
+        padding: 13px;
+        margin: 13px 0 16px;
+      }
+      .auth-note strong {
+        display: block;
+        font-size: 11px;
+        color: #74613b;
+        margin-bottom: 5px;
+      }
+      .auth-note p {
+        font-size: 10px;
+        color: #8e7c55;
+        line-height: 1.6;
+        margin: 0 0 10px;
+      }
+      .auth-note a {
+        font-size: 10px;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        color: #7b6b40;
+        display: inline-block;
+        margin-bottom: 10px;
+      }
+      .auth-note .button {
+        font-size: 10px;
+        min-height: 34px;
+        padding: 9px;
+      }
+      .welcome-step {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 11px;
+        font-size: 10px;
+        color: #8a977f;
+      }
+      .welcome-step b {
+        display: grid;
+        place-items: center;
+        width: 20px;
+        height: 20px;
+        flex-shrink: 0;
+        background: #e6edda;
+        color: #6d8356;
+        border-radius: 6px;
+        font-size: 9px;
+        font-weight: 500;
+      }
+      .auth-inline {
+        padding: 11px 12px;
+        background: #f8eed9;
+        border: 1px solid #e7d9b7;
+        border-radius: 8px;
+        margin-top: 13px;
+        font-size: 10px;
+        color: #937343;
+        line-height: 1.65;
+      }
+    </style>
+    <link rel="stylesheet" href="theme.css" />
+  </head>
+  <body class="popup">
+    <header>
+      <div class="brand"><span class="brand-mark">d↓</span>dowlit</div>
+      <label class="theme-switch" title="Тема оформления"></label>
+    </header>
+    <div id="loading" class="loading">
+      <span class="spinner"></span>Открываем вашу библиотеку…
+    </div>
+    <div class="body" id="content" hidden>
+      <div id="error" class="error" role="alert" hidden></div>
+      <button class="button open-room" data-route="cabinet">
+        <svg
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          stroke-linejoin="round"
+          stroke-width="1.7"
+        >
+          <path
+            d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"
+          />
+        </svg>
+        Открыть кабинет <span aria-hidden="true">→</span>
+      </button>
+      <div id="welcome" hidden>
+        <h1 class="title">Покупки ЛитРес</h1>
+        <p class="description">
+          Локальная библиотека работает без входа. Для скачивания покупок
+          подключите ЛитРес.
+        </p>
+        <div class="welcome-step">
+          <b>1</b>Войдите на сайте ЛитРес в этом браузере.
+        </div>
+        <div class="welcome-step"><b>2</b>Вернитесь сюда и проверьте вход.</div>
+        <a
+          class="button secondary"
+          href="https://www.litres.ru/"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Открыть ЛитРес ↗</a
+        >
+        <button class="button" id="connect-btn">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+          >
+            <path d="M4 5h7v15H4zM13 5h7v15h-7z" /></svg
+          >Я вошёл — проверить вход
+        </button>
+        <div
+          id="welcome-feedback"
+          class="auth-inline"
+          role="status"
+          hidden
+        ></div>
+        <p class="privacy">
+          Пароль вводится только на ЛитРес.<br />Здесь ничего копировать не
+          нужно.
+        </p>
+      </div>
+      <div id="connected" hidden>
+        <div class="account">
+          <span class="dot"></span
+          ><span class="account-label" id="account-label"></span>
+        </div>
+        <h1 class="title">Ваша книжная полка</h1>
+        <div id="auth-note" class="auth-note" hidden>
+          <strong id="auth-title">Войдите снова на ЛитРес</strong>
+          <p id="auth-description">
+            Библиотека сохранена. Новые загрузки приостановлены до подтверждения
+            входа.
+          </p>
+          <a
+            href="https://www.litres.ru/"
+            target="_blank"
+            rel="noopener noreferrer"
+            >Открыть ЛитРес ↗</a
+          ><button class="button" id="reauth-btn">Я вошёл — проверить</button>
+          <p id="reauth-feedback" role="status" hidden></p>
+        </div>
+        <div class="stats">
+          <div class="stat">
+            <strong id="total">0</strong><span>Всего книг</span>
+          </div>
+          <div class="stat">
+            <strong id="saved">0</strong><span>Сохранено</span>
+          </div>
+          <div class="stat new">
+            <strong id="new">0</strong><span>Новых</span>
+          </div>
+        </div>
+        <div id="queue" class="queue" hidden>
+          <div class="queue-top">
+            <strong id="queue-title"></strong><span id="queue-count"></span>
+          </div>
+          <div class="track"><span id="queue-progress"></span></div>
+          <div class="queue-meta">
+            <span id="queue-bytes"></span><span id="queue-percent"></span>
+          </div>
+        </div>
+        <button class="button" id="open-btn">
+          Мои книги в ЛитРес<svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+          >
+            <path d="M4 12h16m-6-6 6 6-6 6" />
+          </svg></button
+        ><button class="button secondary" id="new-btn" hidden>
+          Посмотреть новые книги
+        </button>
+        <p class="last-sync" id="last-sync"></p>
+      </div>
+      <div class="links">
+        <button class="link" data-route="files">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+          >
+            <path d="M3 6h7l2 3h9v11H3z" />
+          </svg>
+          Файлы
+        </button>
+        <button class="link" data-route="downloads">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+          >
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
+          >Загрузки</button
+        ><button class="link" data-route="settings">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+          >
+            <path
+              d="M4 6h7m4 0h5M4 12h2m4 0h10M4 18h11m4 0h1M11 3v6M6 9v6m9 0v6"
+            /></svg
+          >Настройки
+        </button>
+      </div>
+    </div>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

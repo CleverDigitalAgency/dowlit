@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dowlit — офлайн-библиотека, читалка и плеер для Chrome</title>
+    <meta
+      name="description"
+      content="Читайте и слушайте книги из папки на компьютере без интернета. Скачивайте покупки из ЛитРес и копируйте книги на ридер. Бесплатное расширение Chrome с открытым кодом."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ru_RU" />
+    <meta
+      property="og:title"
+      content="Dowlit · Домашняя библиотека для Chrome"
+    />
+    <meta
+      property="og:description"
+      content="Слушайте, читайте и находите книги по чтецу. Подключите папку на компьютере или скачайте свои покупки из ЛитРес."
+    />
+    <meta name="theme-color" content="#163d33" />
+    <link rel="icon" type="image/svg+xml" href="icon.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">К содержимому</a>
+    <header>
+      <nav class="wrap nav" aria-label="Основная навигация">
+        <a href="index.html" class="brand"
+          ><img src="icon.svg" alt="" width="40" height="40" />dowlit</a
+        >
+        <a class="wide" href="#features">Возможности</a>
+        <a href="guide.html">Руководство</a>
+        <a class="wide" data-repository href="#code">Исходный код</a>
+        <a class="nav-cta" href="#install">Установка</a>
+      </nav>
+    </header>
+    <main id="main">
+      <section class="hero">
+        <div class="hero-inner wrap">
+          <div class="intro">
+            <p class="label">Офлайн-библиотека для Chrome</p>
+            <h1>Ваши книги<br /><em>без интернета</em></h1>
+            <p class="lead">
+              Откройте папку на компьютере или скачайте покупки из ЛитРес.
+              Читайте и слушайте в Chrome. Dowlit запомнит, где вы остановились
+              в каждой книге.
+            </p>
+            <div class="actions">
+              <a
+                class="button primary"
+                href="dowlit-extension-{{version}}.zip"
+                download
+                >Скачать для Chrome</a
+              >
+              <a class="plain" href="#features">Посмотреть, как работает</a>
+            </div>
+            <p class="meta">Бесплатно · ZIP, {{size}} · версия {{version}}</p>
+          </div>
+          <figure class="shelf">
+            <svg width="0" height="0" aria-hidden="true" class="definitions">
+              <defs>
+                <filter id="grain">
+                  <feTurbulence
+                    type="fractalNoise"
+                    baseFrequency=".8"
+                    numOctaves="3"
+                    stitchTiles="stitch"
+                  />
+                  <feColorMatrix type="saturate" values="0" />
+                </filter>
+              </defs>
+            </svg>
+            <div
+              class="covers"
+              role="group"
+              aria-label="Примеры книг. Выберите обложку, чтобы посмотреть место остановки."
+            >
+              <button
+                class="cover front"
+                aria-label="Свет маяка"
+                aria-pressed="true"
+                data-position="Глава 4 · 12:37"
+                data-progress="43"
+              >
+                <svg viewBox="0 0 250 370" aria-hidden="true">
+                  <defs>
+                    <linearGradient
+                      id="sky"
+                      x2="0"
+                      y2="1"
+                      gradientUnits="objectBoundingBox"
+                    >
+                      <stop stop-color="#ffa055" />
+                      <stop offset=".64" stop-color="#ffcb77" />
+                      <stop offset="1" stop-color="#ffedb2" />
+                    </linearGradient>
+                  </defs>
+                  <path fill="url(#sky)" d="M0 0h250v240H0z" />
+                  <circle cx="116" cy="199" r="47" fill="#ffedbb" />
+                  <path fill="#216876" d="M0 220h250v150H0z" />
+                  <path fill="#58a09a" d="M0 220h250v18q-64 1-145 14t-105 2z" />
+                  <path fill="#1e5b68" d="M0 263q51-5 118 15t132-4v96H0z" />
+                  <path fill="#133f4b" d="M0 319q74-20 115-9t135 8v52H0z" />
+                  <path
+                    stroke="#ffc377"
+                    stroke-width="2"
+                    d="M75 225h74m-65 5h49m-27 4h35m-52 4h29m0 6h9m-27 5h12"
+                  />
+                  <path
+                    fill="#153947"
+                    d="m250 204-17 1-10 8-24 3-32 8-2 9-10 4-19 34-13-3-23 28-21-2-18 25-20 7-41 38v6h250z"
+                  />
+                  <path
+                    fill="#254e58"
+                    d="m192 226-20 21-6 47-15 12 7-21-35 27 41-78 3-11zM98 296l-11 17-6 23-16 13 14-55z"
+                  />
+                  <path
+                    fill="#b6543c"
+                    d="m169 226 44-10 37-15v12l-46 9zM58 319l19-24 18 1-14 4z"
+                  />
+                  <path fill="#ffe8b0" d="m179 222 6-62h15l6 56z" />
+                  <path fill="#be4c32" d="m181 202 1.5-17h20l2 17z" />
+                  <path
+                    opacity=".32"
+                    fill="#173946"
+                    d="m193 219-1-59h8l6 56z"
+                  />
+                  <path
+                    fill="#183b49"
+                    d="M179 158h27v5h-27zm5-11h17v11h-17zm-3 0 11-10 12 10zm10-15h2v7h-2zm-3 73h4v14h-4zm3-32h3v6h-3z"
+                  />
+                  <path fill="#fff8cd" d="M187 149h10v7h-10z" />
+                  <path
+                    fill="#fff5c0"
+                    opacity=".37"
+                    d="M190 150 0 111v56l190-13z"
+                  />
+                  <path
+                    fill="none"
+                    stroke="#284958"
+                    stroke-width="1.5"
+                    d="M46 181q5-3 10 1 4-8 11-7m-2 18q3-3 7-1 4-5 8-5m48-51q4-2 8 1 4-4 8-3"
+                  />
+                  <g fill="#152f39" text-anchor="middle" class="book-title">
+                    <text x="125" y="69" font-size="42">Свет</text>
+                    <text x="125" y="110" font-size="49">маяка</text>
+                  </g>
+                  <g fill="none" stroke="#fff0c0" opacity=".6">
+                    <path d="M15 16h220v338H15z" />
+                    <path d="M26 259h26m-11 7h7m10 12h22m-60 35h14m16-25h32" />
+                  </g>
+                  <path
+                    d="M0 0h250v370H0z"
+                    filter="url(#grain)"
+                    opacity=".12"
+                  />
+                </svg>
+              </button>
+              <button
+                class="cover right"
+                aria-label="Ночная линия"
+                aria-pressed="false"
+                data-position="Глава 9 · 07:16"
+                data-progress="74"
+              >
+                <svg viewBox="0 0 250 370" aria-hidden="true">
+                  <path fill="#a5acf0" d="M0 0h250v370H0z" />
+                  <circle fill="#eadff4" cx="157" cy="175" r="46" />
+                  <path
+                    fill="#676db8"
+                    d="M0 157h24v-26h27v70h30v-17h21v18h41v-12h15v17h25v-67h28v11h39v219H0z"
+                  />
+                  <path
+                    fill="#383e83"
+                    d="M0 218h39v-49h22v61h19v-25h41v18h47v-15h31v-45h18v-46h29v62h4v191H0z"
+                  />
+                  <path
+                    stroke="#fcdd85"
+                    stroke-width="4"
+                    stroke-dasharray="7 9"
+                    d="M224 128v92m8-60v55M45 174v39m164-27v36"
+                  />
+                  <path fill="#202657" d="M250 237v133H0V250z" />
+                  <path
+                    fill="#ae95e3"
+                    d="M85 245C48 273 182 270 18 370h205c62-100-178-97-127-125z"
+                  />
+                  <path
+                    fill="none"
+                    stroke="#f4c479"
+                    stroke-width="2"
+                    d="M82 245c-44 30 78 28-82 125M102 245c-51 24 188 34 135 125"
+                  />
+                  <path
+                    fill="none"
+                    stroke="#5858a0"
+                    stroke-width="3"
+                    d="M89 245c-38 28 155 30 26 125"
+                  />
+                  <g fill="#242450" text-anchor="middle" class="book-title">
+                    <text x="125" y="65" font-size="40">Ночная</text>
+                    <text x="125" y="103" font-size="42">линия</text>
+                  </g>
+                  <path
+                    fill="none"
+                    stroke="#fff"
+                    opacity=".58"
+                    d="M15 16h220v338H15z"
+                  />
+                  <path
+                    d="M0 0h250v370H0z"
+                    filter="url(#grain)"
+                    opacity=".12"
+                  />
+                </svg>
+              </button>
+              <button
+                class="cover left"
+                aria-label="Долина ветров"
+                aria-pressed="false"
+                data-position="Глава 2 · 21:08"
+                data-progress="19"
+              >
+                <svg viewBox="0 0 250 370" aria-hidden="true">
+                  <path fill="#d7eba8" d="M0 0h250v370H0z" />
+                  <circle cx="109" cy="177" r="43" fill="#fa8351" />
+                  <path
+                    fill="#8da965"
+                    d="m0 143 27-8 65 58 30-16 39 8 89-38v223H0z"
+                  />
+                  <path
+                    fill="#477750"
+                    d="m250 115-52 54-44 31-91 24-63-9v155h250z"
+                  />
+                  <path fill="#244f43" d="m0 146 73 85 97 18 80 3v118H0z" />
+                  <path fill="#143638" d="m250 196-28 2-106 67L0 369v1h250z" />
+                  <path
+                    fill="#f7c86e"
+                    d="M143 212c-109 40 53 14 0 46s-96 16 73 112h-83c-91-81-77-82 4-116s-100-3 6-42"
+                  />
+                  <path
+                    fill="#112c2e"
+                    d="m10 335 27-76-9 7 17-56 17 54-8-6 25 71-13-7 18 48H7l18-42zM202 301l23-65 19 62-8-4 14 54-14-15v37h-22v-43l-22 9 19-39z"
+                  />
+                  <path
+                    stroke="#8ea75b"
+                    stroke-width="2"
+                    fill="none"
+                    d="m29 135 40 52-18-8 17 31m163-64-14 39-47 27"
+                  />
+                  <g fill="#203a31" text-anchor="middle" class="book-title">
+                    <text x="125" y="65" font-size="40">Долина</text>
+                    <text x="125" y="103" font-size="43">ветров</text>
+                  </g>
+                  <path
+                    fill="none"
+                    stroke="#fffae1"
+                    opacity=".55"
+                    d="M15 16h220v338H15z"
+                  />
+                  <path
+                    d="M0 0h250v370H0z"
+                    filter="url(#grain)"
+                    opacity=".12"
+                  />
+                </svg>
+              </button>
+            </div>
+            <figcaption class="position">
+              <svg
+                class="headphone"
+                width="27"
+                height="27"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                aria-hidden="true"
+              >
+                <path d="M3 15v-3a9 9 0 0 1 18 0v3" />
+                <rect x="3" y="13" width="5" height="8" rx="2" />
+                <rect x="16" y="13" width="5" height="8" rx="2" />
+              </svg>
+              <div aria-live="polite">
+                <span>Пример · выберите обложку</span>
+                <div>
+                  <strong id="book">Свет маяка</strong>
+                  <span id="time">Глава 4 · 12:37</span>
+                </div>
+                <progress
+                  id="progress"
+                  aria-label="Прослушано"
+                  value="43"
+                  max="100"
+                ></progress>
+              </div>
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+      <section id="features" class="wrap segment">
+        <div class="cabinet-intro">
+          <h2>Домашний кабинет</h2>
+          <p>
+            В левом шкафу стоят книги, в правом — пластинки с аудиокнигами.
+            Листайте полки колёсиком или ищите по названию, автору и чтецу.
+            Выберите экран, чтобы рассмотреть его поближе.
+          </p>
+        </div>
+        <nav class="tour-nav" aria-label="Снимки экранов приложения">
+          <a
+            href="cabinet.png"
+            aria-current="true"
+            data-caption="Начните с последних книг на верхних полках или нажмите на шкаф, чтобы приблизить его."
+            data-alt="Кабинет с деревянными шкафами и проигрывателем"
+            >Кабинет</a
+          >
+          <a
+            href="tour-player.png"
+            data-caption="Переходите между главами, меняйте скорость и ставьте таймер перед сном."
+            data-alt="Аудиоплеер с обложкой «Северного экспресса», главами и таймером"
+            >Плеер</a
+          >
+          <a
+            href="tour-reader.png"
+            data-caption="Настройте шрифт и цвет страницы. Закладка поможет вернуться к любимому отрывку."
+            data-alt="Светлая страница читалки с первой главой книги «Свет маяка»"
+            >Читалка</a
+          >
+          <a
+            href="tour-editor.png"
+            data-caption="Укажите чтеца один раз, пронумеруйте главы и проверьте новые имена до записи."
+            data-alt="Общие теги и предварительное сравнение изменений десяти MP3"
+            >Имена и теги</a
+          >
+          <a
+            href="tour-litres.png"
+            data-caption="Выберите покупки и форматы или сохраните все доступные файлы. Здесь показан демонстрационный каталог."
+            data-alt="Каталог ЛитРес с поиском, фильтрами и кнопкой полного бэкапа"
+            >ЛитРес</a
+          >
+        </nav>
+        <figure class="cabinet-preview">
+          <a href="cabinet.png">
+            <img
+              src="cabinet.png"
+              width="1440"
+              height="850"
+              loading="lazy"
+              alt="Кабинет Dowlit с двумя деревянными шкафами, проигрывателем и меню выбора папки слева вверху"
+            />
+          </a>
+          <figcaption>
+            <span aria-live="polite"
+              >Начните с последних книг на верхних полках или нажмите на шкаф,
+              чтобы приблизить его.</span
+            >
+            <a href="cabinet.png">Увеличить снимок</a>
+          </figcaption>
+        </figure>
+        <dialog id="tour-dialog" aria-label="Снимки экранов Dowlit">
+          <div class="tour-bar">
+            <strong id="tour-title" aria-live="polite">Кабинет</strong>
+            <button type="button" data-move="-1" aria-label="Предыдущий снимок">
+              ←
+            </button>
+            <button type="button" data-move="1" aria-label="Следующий снимок">
+              →
+            </button>
+            <button
+              type="button"
+              id="tour-close"
+              aria-label="Закрыть"
+              autofocus
+            >
+              ✕
+            </button>
+          </div>
+          <a
+            id="tour-original"
+            href="cabinet.png"
+            target="_blank"
+            rel="noopener"
+            title="Открыть в полном размере"
+            ><img alt=""
+          /></a>
+        </dialog>
+        <div class="features">
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <path
+                d="M16 8Q10 4 3 6v20q7-2 13 2 6-4 13-2V6Q22 4 16 8v20M21 6v10l2-2 2 2V5"
+              />
+            </svg>
+            <h3>Открыть книгу</h3>
+            <p>
+              Читайте EPUB, FB2 и TXT в текстовом режиме. Выберите шрифт,
+              включите ночной режим и оставьте закладку у любимой фразы. Если в
+              FB2.ZIP или TXT.ZIP одна книга, её можно открыть сразу.
+            </p>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <path d="M4 21v-5a12 12 0 0 1 24 0v5" />
+              <rect x="4" y="17" width="6" height="10" rx="2" />
+              <rect x="22" y="17" width="6" height="10" rx="2" />
+            </svg>
+            <h3>Продолжить слушать</h3>
+            <p>
+              Выберите пластинку. Дорожки играют по порядку, скорость можно
+              менять на ходу. Переслушайте отрывок из истории и вернитесь на
+              прежнее место. Таймер остановит плеер в конце главы или через
+              выбранное число минут.
+            </p>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <rect x="6" y="3" width="20" height="26" rx="3" />
+              <path d="M11 9h10m-10 4h10m-10 4h6m-2 7h2" />
+            </svg>
+            <h3>Взять с собой</h3>
+            <p>
+              Подключите ридер или диск и нажмите «На устройство». Выберите
+              папку для копии. Dowlit скопирует выбранный файл книги или все
+              дорожки аудиоверсии. Оригиналы останутся на месте.
+            </p>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <path d="M4 11h24v16H4zM8 7h16M12 3h8m-8 14h8" />
+            </svg>
+            <h3>Скачать из ЛитРес</h3>
+            <p>
+              Найдите покупки по автору, чтецу или названию. Отберите аудиокниги
+              или электронные книги. Скачайте выбранные издания или весь каталог
+              во всех доступных форматах с обложками.
+            </p>
+            <a href="guide.html#download">Скачивание и форматы</a>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <path d="M4 27V6h8l4 4h12v17zM4 14h24" />
+            </svg>
+            <h3>Упорядочить аудиокнигу</h3>
+            <p>
+              Нажмите «Имена и теги» в карточке аудиокниги или в «Файлах».
+              Расставьте и пронумеруйте главы. Добавьте обложку и укажите чтеца,
+              чтобы находить книги по его имени. Проверьте результат и сохраните
+              шаблон для следующей книги.
+            </p>
+            <a href="guide.html#organize">Маски, теги и автонумерация</a>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <ellipse cx="16" cy="7" rx="11" ry="4" />
+              <path d="M5 7v18a11 4 0 0 0 22 0V7M5 16a11 4 0 0 0 22 0" />
+            </svg>
+            <h3>Перенести библиотеку</h3>
+            <p>
+              Включите сохранение каталога, позиций и закладок рядом с книгами.
+              Для каждой папки можно отдельно решить, брать ли с собой историю
+              чтения и прослушивания.
+            </p>
+            <a href="guide.html#portable">Перенос на другой компьютер</a>
+          </article>
+        </div>
+      </section>
+      <section class="tint" id="install">
+        <div class="wrap segment split">
+          <div>
+            <h2>Установка в Chrome</h2>
+            <p>
+              Для настольного Chrome {{minimum}} или новее. Пока расширение
+              устанавливается вручную, без терминала.
+            </p>
+            <a
+              class="button forest"
+              href="dowlit-extension-{{version}}.zip"
+              download
+              >Скачать расширение</a
+            >
+            <p class="meta">
+              Версия {{version}} · {{size}} ·
+              <a href="dowlit-extension-{{version}}.zip.sha256" download
+                >SHA-256</a
+              >
+            </p>
+          </div>
+          <ol class="steps">
+            <li>
+              Распакуйте ZIP в постоянную папку. После установки она должна
+              оставаться на месте.
+            </li>
+            <li>
+              Вставьте <code>chrome://extensions</code> в адресную строку Chrome
+              и включите <strong>«Режим разработчика»</strong>.
+            </li>
+            <li>
+              Нажмите <strong>«Загрузить распакованное расширение»</strong>.
+              Выберите папку, в которой лежит файл <code>manifest.json</code>.
+            </li>
+            <li>
+              Нажмите значок Dowlit и выберите
+              <strong>«Открыть кабинет»</strong>. Слева вверху нажмите «Папки» и
+              добавьте папку с книгами.
+            </li>
+          </ol>
+        </div>
+      </section>
+      <section class="wrap segment split faq">
+        <h2>Частые вопросы</h2>
+        <div>
+          <details>
+            <summary>Что работает без интернета?</summary>
+            <p>
+              Читалка, плеер, поиск по подключённым папкам и редактор файлов
+              работают локально. Интернет нужен для входа в ЛитРес, обновления
+              покупок и скачивания. В браузере может потребоваться заново
+              подтвердить доступ к папке.
+            </p>
+          </details>
+          <details>
+            <summary>Как найти все книги в одной озвучке?</summary>
+            <p>
+              Нажмите лупу в кабинете и выберите имя в списке «Все чтецы». Если
+              имени ещё нет, откройте аудиокнигу и нажмите «Имена и теги». Поле
+              «Чтец» можно заполнить сразу для всех дорожек. Подробнее — в
+              <a href="guide.html#organize">руководстве по тегам</a>.
+            </p>
+          </details>
+          <details>
+            <summary>Как обновить расширение и сохранить историю?</summary>
+            <p>
+              Завершите работу с файлами и поставьте плеер на паузу. Распакуйте
+              обновление поверх прежней папки. На странице
+              <code>chrome://extensions</code> нажмите ↻ на карточке Dowlit. Не
+              удаляйте расширение, иначе Chrome очистит его локальную базу.
+            </p>
+          </details>
+          <details>
+            <summary>Нужен ли аккаунт ЛитРес?</summary>
+            <p>
+              Читать и слушать книги с компьютера можно без аккаунта. Чтобы
+              скачать покупки, войдите
+              <a href="https://www.litres.ru/">на сайте ЛитРес</a> в том же
+              профиле Chrome. Скачать можно только те полные файлы, которые
+              сервис предоставляет вашему аккаунту.
+            </p>
+          </details>
+          <details>
+            <summary>Как изменить папку для загрузок?</summary>
+            <p>
+              Первая папка, подключённая в пустом кабинете, становится основной
+              для загрузок. Откройте другую папку на полках, нажмите её имя
+              слева вверху и выберите «Скачивать сюда». Для разовой загрузки
+              папку можно выбрать прямо в окне скачивания.
+            </p>
+          </details>
+          <details>
+            <summary>Можно ли слушать с выключенным экраном?</summary>
+            <p>
+              Включите «Без сна» и разрешите плееру откладывать автоматический
+              сон компьютера, пока играет книга. Экран при этом может погаснуть.
+              Пауза и таймер снимают запрет сна. Дальше действуют системные
+              настройки. <a href="guide.html#player">Плеер и клавиши</a>
+            </p>
+          </details>
+          <details>
+            <summary>Как перенести закладки и историю?</summary>
+            <p>
+              В меню папки включите сохранение каталога и отдельно отметьте
+              перенос истории. Обновите полки и проверьте, что нет ошибок
+              записи. Скопируйте книги вместе со всей скрытой папкой
+              <code>.dowlit</code>. На новом компьютере подключите копию,
+              включите те же настройки и проверьте закладки. Файл
+              <code>library.sqlite</code> служит для просмотра. Для
+              восстановления нужны и файлы JSON.
+              <a href="guide.html#portable">Инструкция по переносу</a>
+            </p>
+          </details>
+          <details>
+            <summary>Кто увидит мою библиотеку?</summary>
+            <p>
+              У проекта нет собственного сервера и аналитики. По умолчанию
+              закладки и история хранятся в вашем профиле Chrome. Если включить
+              сохранение в папке, их сможет прочитать любой, у кого есть доступ
+              к ней. <a href="privacy.html">Данные и разрешения</a>
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer id="code">
+      <div class="wrap">
+        <div class="code">
+          <div>
+            <h2>Открытый исходный код</h2>
+            <p>
+              В архиве есть код расширения и консольного загрузчика, тесты,
+              документация и эта страница.
+            </p>
+          </div>
+          <a
+            class="button outline"
+            href="dowlit-source-{{version}}.zip"
+            download
+            >Скачать исходники · ZIP</a
+          >
+        </div>
+        <div class="footnote">
+          <span
+            >Dowlit — независимый проект. Лицензия кода не распространяется на
+            книги.</span
+          >
+          <a data-issues href="#code" hidden>Сообщить об ошибке</a>
+          <a href="changes.html">Что нового</a>
+          <a href="LICENSE.txt">Лицензия MIT</a>
+          <a href="privacy.html">Приватность</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Dowlit — домашняя библиотека</title>
+    <link rel="stylesheet" href="cabinet.css" />
+  </head>
+  <body>
+    <main class="dl-room" data-layout="study" data-section="cabinet">
+      <header class="top">
+        <div class="home">
+          <button class="brand" data-do="cabinet" aria-label="Кабинет Dowlit">
+            <i data-glyph="BookOpen"></i>Dowlit
+          </button>
+          <button class="folder" data-do="roots" title="Папки на компьютере">
+            <i data-glyph="Folder"></i><span>Папки</span
+            ><i data-glyph="ChevronDown"></i>
+          </button>
+        </div>
+        <nav class="sources" aria-label="Разделы">
+          <button data-do="cabinet" aria-pressed="true">
+            <i data-glyph="Armchair"></i>Кабинет
+          </button>
+          <button data-do="library">
+            <i data-glyph="CloudDownload"></i>ЛитРес<span
+              class="counter"
+              hidden
+            ></span>
+          </button>
+          <button data-do="files"><i data-glyph="FolderOpen"></i>Файлы</button>
+          <button data-do="player"><i data-glyph="Headphones"></i>Плеер</button>
+        </nav>
+        <div class="tools">
+          <button class="back" data-do="back" hidden>
+            <i data-glyph="ArrowLeft"></i>К обзору
+          </button>
+          <button
+            data-do="search"
+            title="Поиск по полкам (⌘ / Ctrl + K)"
+            aria-label="Поиск по полкам"
+          >
+            <i data-glyph="Search"></i>
+          </button>
+          <button
+            data-do="refresh"
+            title="Обновить полки"
+            aria-label="Обновить полки"
+          >
+            <i data-glyph="RefreshCw"></i>
+          </button>
+          <button
+            data-do="view"
+            title="Вид библиотеки"
+            aria-label="Вид библиотеки"
+          >
+            <i data-glyph="LayoutGrid"></i>
+          </button>
+          <button
+            data-do="fullscreen"
+            title="Полный экран"
+            aria-label="Полный экран"
+          >
+            <i data-glyph="Maximize"></i>
+          </button>
+        </div>
+        <div role="status" class="roomNote" hidden></div>
+      </header>
+      <div class="stage">
+        <section
+          class="cabinet texts"
+          data-kind="text"
+          aria-label="Книги"
+        ></section>
+        <section class="studio" aria-label="Проигрыватель">
+          <div class="alcove">
+            <div class="mobile-zoom">
+              <button class="alt" data-do="zoom:text">
+                <i data-glyph="BookOpen"></i>Книги</button
+              ><button class="alt" data-do="zoom:audio">
+                <i data-glyph="Headphones"></i>Аудиокниги
+              </button>
+            </div>
+            <div class="glow"></div>
+            <div class="lamp"><i></i></div>
+            <div class="art"></div>
+          </div>
+          <div class="edge"></div>
+          <div class="hifi"></div>
+        </section>
+        <section
+          class="cabinet audio"
+          data-kind="audio"
+          aria-label="Аудиокниги"
+        ></section>
+      </div>
+      <div class="mini"></div>
+      <iframe id="cloud" class="page" title="ЛитРес и загрузки" hidden></iframe>
+      <iframe
+        id="files"
+        class="page"
+        title="Управление локальными файлами"
+        hidden
+      ></iframe>
+      <iframe id="player" class="page" title="Плеер и история" hidden></iframe>
+      <iframe id="reader" class="page" title="Читалка" hidden></iframe>
+      <dialog class="sheet" aria-labelledby="panel-title">
+        <div class="shead">
+          <button
+            hidden
+            data-do="results"
+            class="icon return-results"
+            aria-label="К результатам поиска"
+            title="К результатам поиска"
+          >
+            <i data-glyph="ArrowLeft"></i>
+          </button>
+          <h2 id="panel-title" tabindex="-1"></h2>
+          <button data-do="close" class="icon" aria-label="Закрыть">
+            <i data-glyph="X"></i>
+          </button>
+        </div>
+        <div class="content"></div>
+      </dialog>
+    </main>
+    <script type="module" src="cabinet.js"></script>
+  </body>
+</html>

@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "Dowlit — домашняя библиотека и ЛитРес",
+  "short_name": "dowlit",
+  "version": "1.5.0",
+  "description": "Офлайн-библиотека, читалка и аудиоплеер с закладками. Скачивание ваших книг ЛитРес, теги, обложки и резервные копии.",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "downloads",
+    "cookies",
+    "storage",
+    "alarms",
+    "scripting",
+    "activeTab",
+    "declarativeNetRequest"
+  ],
+  "optional_permissions": ["notifications", "power"],
+  "host_permissions": [
+    "https://www.litres.ru/*",
+    "https://litres.ru/*",
+    "https://api.litres.ru/*"
+  ],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "dowlit",
+    "default_popup": "src/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "options_ui": {
+    "page": "src/cabinet.html#settings",
+    "open_in_tab": true
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+  }
+}

@@ -1,0 +1,320 @@
+import { db } from "./db.js";
+import { getLibraryDirectoryById } from "./local-files.js";
+import { buildIndex } from "./audio-index.js";
+import {
+  readCatalog,
+  persistCatalog,
+  readPositions,
+  persistPosition,
+  keepHistory,
+  covers,
+  frontier,
+  tick,
+} from "./portable-store.js";
+
+const indexKey = (root) => "audio-index:" + root;
+const configKey = (root) => "audio-config:" + root;
+const progressKey = (root, id = "") => "progress:" + root + ":" + id;
+const defaults = () => ({ portable: false, history: false });
+const prefix = (key) => db.prefix("meta", key);
+const get = (key) => db.get("meta", key);
+const put = (record) => db.put("meta", record);
+function broadcast(event, rootId, editionId) {
+  if (!globalThis.BroadcastChannel) return;
+  const channel = new BroadcastChannel("dowlit-player");
+  channel.postMessage({ event, rootId, editionId });
+  channel.close();
+}
+// Unlink takes the registry lock exclusively. A late save must never recreate
+// orphan browser records after the user removed the folder.
+function lock(name, fn, mode = "exclusive") {
+  return globalThis.navigator?.locks
+    ? navigator.locks.request(name, { mode }, fn)
+    : fn();
+}
+const registry = (fn) => lock("dowlit-registry", fn, "shared");
+const write = (root, fn) => lock("dowlit-audio:" + root, fn);
+const warning = (error) =>
+  "Данные остались в Chrome. Для записи в папку повторите сканирование. " +
+  error.message;
+const conflictMessage =
+  "На другом устройстве сохранена другая позиция. Выберите место продолжения в плеере.";
+
+function status(config) {
+  const options = config?.options || defaults();
+  const blocked = options.portable && config.blocked;
+  return {
+    options,
+    blocked: !!blocked,
+    warning: blocked ? warning(new Error(blocked)) : undefined,
+  };
+}
+export async function getCatalogStatus(rootId) {
+  return status(await get(configKey(rootId)));
+}
+export async function getCatalogOptions(rootId) {
+  return (await getCatalogStatus(rootId)).options;
+}
+
+function attach(edition, record) {
+  edition.conflicts = (record?.alternatives || []).map((row) => row.state);
+  edition.clock = record?.clock;
+  return record?.state || null;
+}
+export async function getProgress(edition) {
+  edition.progress = attach(
+    edition,
+    await get(progressKey(edition.rootId, edition.id)),
+  );
+  return edition.progress;
+}
+export async function listEditions({ rootId } = {}) {
+  const indexes = rootId
+    ? [await get(indexKey(rootId))].filter(Boolean)
+    : await prefix("audio-index:");
+  const records = new Map(
+    (await prefix(rootId ? progressKey(rootId) : "progress:")).map((row) => [
+      row.key,
+      row,
+    ]),
+  );
+  const result = [];
+  for (const index of indexes) {
+    for (const item of index.editions) {
+      const edition = {
+        ...item,
+        rootId: index.rootId,
+        rootName: index.rootName,
+      };
+      edition.progress = attach(
+        edition,
+        records.get(progressKey(index.rootId, edition.id)),
+      );
+      result.push(edition);
+    }
+  }
+  return result;
+}
+const snapshot = ({ clock, state, history }) => ({ clock, state, history });
+
+// Opt-in affects both reading and writing. A user's private sessions survive
+// import of another device's public position in the same book.
+async function syncPosition(root, config, edition, local) {
+  const share = config.options.history;
+  const incoming = await readPositions(root, config.libraryId, edition);
+  if (!local && !incoming.length) return null;
+  const remote = incoming.map((row) => ({
+    ...row,
+    history: share && row.history,
+    state:
+      share && row.history ? row.state : keepHistory(row.state, local?.state),
+  }));
+  // Re-import a previously hidden history when a user explicitly enables it.
+  const promoted =
+    local &&
+    share &&
+    !local.history &&
+    remote.find(
+      (row) =>
+        row.history &&
+        covers(row.clock, local.clock) &&
+        covers(local.clock, row.clock),
+    );
+  const heads = frontier([
+    ...(local ? [promoted || snapshot(local)] : []),
+    ...remote,
+    ...(local?.alternatives || []),
+  ]);
+  const [main, ...alternatives] = heads;
+  let record = {
+    ...main,
+    alternatives,
+    key: progressKey(config.rootId, edition.id),
+    dirty: !!(local?.dirty && main.clock === local.clock),
+  };
+  if (!alternatives.length) {
+    if (
+      !record.dirty &&
+      !record.history &&
+      share &&
+      local?.state.history?.length
+    ) {
+      record.clock = tick(config.device, record.clock);
+      record.dirty = true;
+    }
+    if (record.dirty) {
+      await persistPosition(root, config, edition, record);
+      record.history = share;
+      record.dirty = false;
+    }
+  }
+  await put(record);
+  return record;
+}
+
+export async function saveProgress(
+  edition,
+  state,
+  { flush = false, resolve = false } = {},
+) {
+  const { rootId, id } = edition;
+  // The player keeps updating state while I/O is in progress.
+  const copy = structuredClone(state);
+  return registry(() =>
+    write(rootId, async () => {
+      const config = await get(configKey(rootId));
+      if (!config)
+        throw new Error(
+          "Папка отключена. Добавьте её снова в разделе «На компьютере».",
+        );
+      const key = progressKey(rootId, id);
+      const prior = await get(key);
+      const alternatives = prior?.alternatives || [];
+      const clocks = resolve
+        ? [prior?.clock, ...alternatives.map((x) => x.clock)]
+        : [edition.clock];
+      // A scan may have imported a newer position while this tab was playing.
+      const clock = tick(config.device, ...clocks, {
+        [config.device]: prior?.clock?.[config.device] || 0,
+      });
+      if (!resolve && prior && !covers(clock, prior.clock))
+        alternatives.push(snapshot(prior));
+      let record = {
+        key,
+        clock,
+        state: copy,
+        dirty: true,
+        history: false,
+        alternatives: resolve
+          ? []
+          : frontier(alternatives).filter((alt) => !covers(clock, alt.clock)),
+      };
+      await put(record); // Commit to the profile *before* trying removable storage.
+      let problem;
+      if (flush && config.options.portable) {
+        try {
+          if (config.blocked) throw new Error(config.blocked);
+          const root = await getLibraryDirectoryById(rootId);
+          if (!root) throw new Error("Диск недоступен.");
+          record = await syncPosition(root, config, edition, record);
+        } catch (error) {
+          problem = warning(error);
+        }
+      }
+      attach(edition, record);
+      broadcast("progressChanged", rootId, id);
+      return {
+        portable: config.options.portable,
+        written: config.options.portable && !record.dirty,
+        warning:
+          problem || (edition.conflicts.length ? conflictMessage : undefined),
+        conflicts: edition.conflicts,
+      };
+    }),
+  );
+}
+
+// Adopt an existing folder's identifiers even if this profile initially did
+// a browser-only scan. Trust cached tag samples only from this profile.
+export async function indexLibrary(
+  rootId,
+  rows,
+  { options, renames, signal } = {},
+) {
+  return registry(() =>
+    lock("dowlit-index:" + rootId, async () => {
+      const root = await getLibraryDirectoryById(rootId);
+      if (!root) throw new Error("Сначала подключите папку библиотеки.");
+      const cached = await get(indexKey(rootId));
+      const existing = await get(configKey(rootId));
+      options = options || existing?.options || defaults();
+      options = {
+        portable: !!options.portable,
+        history: !!options.portable && !!options.history,
+      };
+      const config = {
+        key: configKey(rootId),
+        rootId,
+        options,
+        device: existing?.device || crypto.randomUUID(),
+        libraryId: existing?.libraryId || crypto.randomUUID(),
+        revision: existing?.revision,
+        scannedAt: Date.now(),
+      };
+      // Honor revocation before any expensive file access.
+      if (
+        existing &&
+        ((!options.portable && existing.options.portable) ||
+          (!options.history && existing.options.history))
+      )
+        await write(rootId, () => put({ ...existing, options }));
+      let disk;
+      if (options.portable) {
+        try {
+          disk = await readCatalog(root);
+          if (config.revision && disk?.libraryId !== config.libraryId)
+            throw new Error(
+              "Файл каталога был удалён или заменён. Проверьте подключённую папку.",
+            );
+        } catch (error) {
+          config.blocked = error.message;
+        }
+      }
+      const fromDisk =
+        !!disk && !config.blocked && disk.revision !== config.revision;
+      if (fromDisk) config.libraryId = disk.libraryId;
+      const saved = (await db.all("files")).filter(
+        (file) => file.localRootId === rootId && file.presence === "present",
+      );
+      const source = fromDisk ? disk : cached;
+      const index = await buildIndex(root, rows, {
+        previous: [...(source?.absent || []), ...(source?.files || [])],
+        trustCache: !fromDisk,
+        saved,
+        signal,
+        renames,
+      });
+      signal?.throwIfAborted();
+      let problem;
+      if (options.portable && !config.blocked) {
+        try {
+          config.revision = await persistCatalog(
+            root,
+            config.libraryId,
+            index,
+            disk,
+          );
+        } catch (error) {
+          config.blocked = error.message;
+        }
+      }
+      await write(rootId, () =>
+        db.putMany("meta", [
+          config,
+          { key: indexKey(rootId), rootId, rootName: root.name, ...index },
+        ]),
+      );
+      if (!config.blocked && options.portable) {
+        for (const edition of index.editions) {
+          signal?.throwIfAborted();
+          try {
+            const record = await write(rootId, async () => {
+              const local = await get(progressKey(rootId, edition.id));
+              return syncPosition(root, config, edition, local);
+            });
+            if (record?.alternatives.length) problem ||= conflictMessage;
+          } catch (error) {
+            problem = warning(error);
+          }
+        }
+      }
+      broadcast("catalogChanged", rootId);
+      const info = status(config);
+      return {
+        ...info,
+        editions: await listEditions({ rootId }),
+        warning: info.warning || problem,
+      };
+    }),
+  );
+}

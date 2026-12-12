@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
+    />
+    <title>Читалка · Dowlit</title>
+    <link rel="stylesheet" href="reader.css" />
+    <script type="module" src="reader.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="left">
+        <button
+          id="back"
+          title="В кабинет (Esc)"
+          aria-keyshortcuts="Escape"
+          aria-label="В кабинет"
+          type="button"
+        >
+          <svg viewBox="0 0 24 24"><path d="M20 12H4m7 7-7-7 7-7" /></svg
+          ><span>В кабинет</span>
+        </button>
+        <button
+          id="contents"
+          title="Оглавление и закладки (T)"
+          aria-keyshortcuts="T"
+          aria-label="Оглавление и закладки"
+          aria-haspopup="dialog"
+          disabled
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M3 6h1m4 0h13M3 12h1m4 0h13M3 18h1m4 0h13" />
+          </svg>
+        </button>
+      </div>
+      <h1 id="title">Читалка</h1>
+      <div class="controls">
+        <button
+          id="type"
+          title="Настроить текст"
+          aria-label="Настроить текст"
+          aria-haspopup="dialog"
+        >
+          Аа
+        </button>
+        <button
+          id="night"
+          title="Ночной режим"
+          aria-label="Ночной режим"
+          aria-pressed="false"
+        >
+          <svg viewBox="0 0 24 24">
+            <path d="M20.9 13a9 9 0 1 1-10-10 8 8 0 0 0 10 10Z" />
+          </svg>
+        </button>
+        <button
+          id="bookmark"
+          title="Добавить закладку (B)"
+          aria-keyshortcuts="B"
+          aria-label="Добавить закладку"
+          aria-pressed="false"
+          disabled
+        >
+          <svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4Z" /></svg>
+        </button>
+      </div>
+    </header>
+    <main id="viewport" tabindex="0" aria-label="Текст книги">
+      <div id="state" role="status">
+        <svg viewBox="0 0 24 24">
+          <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14" />
+        </svg>
+        <p id="message">Открываем книгу…</p>
+        <button id="grant" hidden>Разрешить доступ</button>
+      </div>
+      <article id="pages" hidden></article>
+    </main>
+    <footer>
+      <progress id="bar" max="1" value="0" aria-label="Прочитано"></progress>
+      <div class="location">
+        <button
+          id="previous"
+          aria-keyshortcuts="ArrowLeft PageUp"
+          title="На экран назад (←)"
+          aria-label="На экран назад"
+          disabled
+        >
+          <svg viewBox="0 0 24 24"><path d="m14 5-7 7 7 7" /></svg>
+        </button>
+        <button id="chapter" title="Оглавление" disabled>
+          Текстовый режим
+        </button>
+        <output id="percent" aria-live="off">0 %</output>
+        <button
+          id="next"
+          aria-keyshortcuts="ArrowRight PageDown"
+          title="На экран вперёд (→)"
+          aria-label="На экран вперёд"
+          disabled
+        >
+          <svg viewBox="0 0 24 24"><path d="m10 5 7 7-7 7" /></svg>
+        </button>
+      </div>
+    </footer>
+    <dialog id="drawer" aria-label="Содержание книги">
+      <div class="tabs">
+        <button id="chaptersTab" aria-pressed="true">Оглавление</button>
+        <button id="marksTab" aria-pressed="false">Закладки</button>
+        <button class="dismiss" aria-label="Закрыть">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></svg>
+        </button>
+      </div>
+      <div id="links"></div>
+    </dialog>
+    <dialog id="appearance" aria-label="Настройки чтения">
+      <div class="tabs">
+        <h2>Вид страницы</h2>
+        <button class="dismiss" aria-label="Закрыть">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></svg>
+        </button>
+      </div>
+      <div class="setting">
+        <span>Размер</span
+        ><button id="dec" aria-label="Уменьшить текст">А−</button
+        ><output id="size"></output
+        ><button id="inc" aria-label="Увеличить текст">А+</button>
+      </div>
+      <div class="setting">
+        <span>Шрифт</span><button id="serif" aria-pressed="true">Книжный</button
+        ><button id="sans" aria-pressed="false">Простой</button>
+      </div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

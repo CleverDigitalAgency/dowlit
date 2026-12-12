@@ -1,0 +1,737 @@
+import {
+  validateRelativePath,
+  resolveFile,
+  pathExists,
+  fileExtension,
+  getLibraryRootId,
+  withLibraryLock,
+  writeFileSafely,
+} from "./local-files.js";
+
+// No credentials or signed URLs are written to receipts. Each native writable
+// close commits at most 8 MiB; a killed worker loses only its open transaction.
+const MAX_CHECKPOINT = 8 * 1024 * 1024;
+const VERSION = 1;
+const locks = new Map();
+const missing = (error) => error?.name === "NotFoundError";
+const stop = (signal) => {
+  if (signal?.aborted)
+    throw (
+      signal.reason || new DOMException("Загрузка приостановлена", "AbortError")
+    );
+};
+function failure(code, message, fields = {}) {
+  return Object.assign(new Error(message), { code, ...fields });
+}
+function abortable(promise, signal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    Promise.resolve(promise)
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+async function digest(value) {
+  return [
+    ...new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
+    ),
+  ]
+    .map((n) => n.toString(16).padStart(2, "0"))
+    .join("");
+}
+function source(job) {
+  const path = validateRelativePath(job.folderPath || job.path);
+  const url = new URL(job.url);
+  const asset = !!job.asset;
+  if (url.protocol === "data:") {
+    if (!asset || !/^data:application\/json[;,]/i.test(job.url))
+      throw failure(
+        "URL",
+        "Встроенные данные допустимы только для метаданных книги",
+      );
+  } else if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    !(url.hostname === "litres.ru" || url.hostname.endsWith(".litres.ru"))
+  ) {
+    throw failure("URL", "Допустима только защищённая ссылка ЛитРес");
+  }
+  if (
+    !asset &&
+    (url.hostname !== "www.litres.ru" ||
+      !/^\/download_book\//.test(url.pathname))
+  )
+    throw failure("URL", "Недопустимая ссылка загрузки книги");
+  const size = Number(job.size);
+  return {
+    path,
+    url,
+    asset,
+    expectedSize: Number.isSafeInteger(size) && size > 0 ? size : 0,
+  };
+}
+async function identity(job) {
+  const info = source(job);
+  const key = await digest(
+    JSON.stringify([String(job.id), job.url, info.path, info.expectedSize]),
+  );
+  return { ...info, key };
+}
+async function tempDirectory(root, key, create = false) {
+  try {
+    const temp = await root.getDirectoryHandle(".dowlit-temp", { create });
+    const downloads = await temp.getDirectoryHandle("downloads", { create });
+    return await downloads.getDirectoryHandle(key, { create });
+  } catch (error) {
+    if (missing(error) && !create) return null;
+    throw error;
+  }
+}
+async function readReceipt(dir, key) {
+  if (!dir) return null;
+  try {
+    const file = await (await dir.getFileHandle("receipt.json")).getFile();
+    if (file.size > 16384)
+      throw failure("RECEIPT", "Повреждена контрольная запись загрузки");
+    const receipt = JSON.parse(await file.text());
+    if (
+      receipt.version !== VERSION ||
+      receipt.key !== key ||
+      !Number.isSafeInteger(receipt.bytesCommitted) ||
+      receipt.bytesCommitted < 0
+    )
+      throw failure("RECEIPT", "Повреждена контрольная запись загрузки");
+    if (receipt.path) validateRelativePath(receipt.path);
+    return receipt;
+  } catch (error) {
+    if (missing(error)) return null;
+    throw error;
+  }
+}
+async function saveReceipt(dir, receipt) {
+  const handle = await dir.getFileHandle("receipt.json", { create: true });
+  const writer = await handle.createWritable({
+    keepExistingData: false,
+    mode: "exclusive",
+  });
+  try {
+    await writer.write(new Blob([JSON.stringify(receipt)]));
+    await writer.close();
+  } catch (error) {
+    await writer.abort().catch(() => {});
+    throw error;
+  }
+}
+async function partFile(dir) {
+  try {
+    return await (await dir.getFileHandle("part.bin")).getFile();
+  } catch (error) {
+    if (missing(error)) return null;
+    throw error;
+  }
+}
+async function exclusive(root, key, action) {
+  const name = `dowlit-download:${getLibraryRootId(root) || root.name}:${key}`;
+  const previous = locks.get(name) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  locks.set(name, current);
+  await previous;
+  try {
+    if (globalThis.navigator?.locks)
+      return await navigator.locks.request(name, action);
+    return await action();
+  } finally {
+    release();
+    if (locks.get(name) === current) locks.delete(name);
+  }
+}
+
+// CRC is a recovery identity check, not a cryptographic assertion about LitRes.
+const crcTable = new Uint32Array(256);
+for (let n = 0; n < 256; n++) {
+  let value = n;
+  for (let k = 0; k < 8; k++)
+    value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+  crcTable[n] = value;
+}
+async function crcFile(file, signal) {
+  let crc = 0xffffffff;
+  const reader = file.stream().getReader();
+  try {
+    while (true) {
+      stop(signal);
+      const { value, done } = await reader.read();
+      if (done) break;
+      for (const byte of value)
+        crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+async function receiptMatches(root, receipt, signal) {
+  if (
+    !receipt.path ||
+    !Number.isSafeInteger(receipt.crc) ||
+    !receipt.totalBytes
+  )
+    return false;
+  try {
+    const file = await (await resolveFile(root, receipt.path)).getFile();
+    return (
+      file.size === receipt.totalBytes &&
+      (await crcFile(file, signal)) === receipt.crc
+    );
+  } catch (error) {
+    if (missing(error) || error?.name === "TypeMismatchError") return false;
+    throw error;
+  }
+}
+function result(receipt, resumedBytes = 0) {
+  return {
+    path: receipt.path,
+    size: receipt.totalBytes,
+    mime: receipt.mime || "",
+    resumedBytes,
+    receiptKey: receipt.key,
+  };
+}
+export async function inspectFolderDownload(job, root) {
+  const { key, path } = await identity(job);
+  const dir = await tempDirectory(root, key);
+  const receipt = await readReceipt(dir, key);
+  if (!receipt)
+    return {
+      bytesCommitted: 0,
+      totalBytes: 0,
+      state: "pending",
+      path,
+      complete: false,
+    };
+  const complete =
+    ["complete", "committing"].includes(receipt.state) &&
+    (await receiptMatches(root, receipt));
+  const part = await partFile(dir);
+  return {
+    bytesCommitted: complete ? receipt.totalBytes : part?.size || 0,
+    totalBytes: receipt.totalBytes || 0,
+    state: complete ? "complete" : "pending",
+    path: receipt.path || path,
+    complete,
+    mime: receipt.mime || "",
+  };
+}
+export async function discardFolderDownload(job, root) {
+  const { key } = await identity(job);
+  return exclusive(root, key, async () => {
+    try {
+      const temp = await root.getDirectoryHandle(".dowlit-temp");
+      const downloads = await temp.getDirectoryHandle("downloads");
+      await downloads.removeEntry(key, { recursive: true });
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
+  });
+}
+async function uniquePath(root, desired) {
+  if (!(await pathExists(root, desired))) return desired;
+  const parts = desired.split("/"),
+    name = parts.pop();
+  const ext = fileExtension(name),
+    suffix = ext ? `.${ext}` : "";
+  const stem = suffix ? name.slice(0, -suffix.length) : name;
+  const encoder = new TextEncoder();
+  for (let n = 1; n <= 10000; n++) {
+    const ending = ` (${n})${suffix}`;
+    let base = stem;
+    while (encoder.encode(base + ending).length > 255)
+      base = [...base].slice(0, -1).join("");
+    const candidate = [...parts, base + ending].join("/");
+    if (!(await pathExists(root, candidate))) return candidate;
+  }
+  throw failure("CONFLICT", "Не удалось выбрать свободное имя файла");
+}
+async function commit(root, dir, receipt, desired, signal, resumedBytes) {
+  return withLibraryLock(root, async () => {
+    stop(signal);
+    if (
+      ["complete", "committing"].includes(receipt.state) &&
+      (await receiptMatches(root, receipt, signal))
+    ) {
+      receipt.state = "complete";
+      await saveReceipt(dir, receipt);
+      await dir.removeEntry("part.bin").catch(() => {});
+      return result(receipt, resumedBytes);
+    }
+    const part = await partFile(dir);
+    if (!part || part.size !== receipt.totalBytes || !part.size)
+      throw failure("SIZE", "Временный файл неполон; повторите загрузку");
+    receipt.crc = await crcFile(part, signal);
+    // Never trust a matching filename. Only a durable receipt plus full CRC and
+    // size may recover a file committed before the worker was stopped.
+    receipt.path = await uniquePath(root, desired);
+    receipt.state = "committing";
+    await saveReceipt(dir, receipt);
+    await writeFileSafely(root, receipt.path, part, {
+      backup: false,
+      overwrite: false,
+      signal,
+      alreadyLocked: true,
+    });
+    receipt.state = "complete";
+    await saveReceipt(dir, receipt);
+    await dir.removeEntry("part.bin").catch(() => {});
+    return result(receipt, resumedBytes);
+  });
+}
+function parseLength(value) {
+  if (value === null || value === undefined || value === "") return 0;
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
+    throw failure("SIZE", "Некорректный размер ответа");
+  return Number(value);
+}
+function rangeHeader(value) {
+  const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(value || "");
+  if (!match)
+    throw failure("RANGE", "Сервер вернул некорректный диапазон байтов");
+  const [start, end, total] = match.slice(1).map(Number);
+  if (
+    ![start, end, total].every(Number.isSafeInteger) ||
+    start > end ||
+    end >= total
+  )
+    throw failure("RANGE", "Сервер вернул некорректный диапазон байтов");
+  return { start, end, total };
+}
+function validateMime(response, asset, isData) {
+  const mime = (response.headers.get("content-type") || "").toLowerCase();
+  if (
+    /text\/html|application\/xhtml/.test(mime) ||
+    (!asset && /application\/(?:[\w.+-]*\+)?json/.test(mime))
+  )
+    throw failure(
+      "AUTH",
+      "Вместо файла получена страница входа или сообщение сервера",
+    );
+  if (
+    asset &&
+    !isData &&
+    mime &&
+    !mime.startsWith("image/") &&
+    !mime.startsWith("application/octet-stream")
+  )
+    throw failure("CONTENT", "Вместо обложки получен неподдерживаемый ответ");
+  return mime;
+}
+async function looksLikeError(file, asset, isData) {
+  if (isData) return false;
+  const prefix = new TextDecoder()
+    .decode(await file.slice(0, 1024).arrayBuffer())
+    .replace(/^\uFEFF/, "")
+    .trimStart();
+  return (
+    /^(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(prefix) ||
+    (!asset &&
+      /^\{\s*"(?:error|errors|message|detail|status)"\s*:/.test(prefix))
+  );
+}
+
+export async function startFolderDownload(
+  job,
+  root,
+  {
+    headers = {},
+    signal,
+    onProgress = () => {},
+    fetchImpl = globalThis.fetch,
+    checkpointBytes = MAX_CHECKPOINT,
+    connectTimeoutMs = 60000,
+    stallTimeoutMs = 30000,
+  } = {},
+) {
+  const info = await identity(job);
+  if (!root || root.kind !== "directory")
+    throw failure("PERMISSION", "Выберите рабочую папку");
+  if ((await root.queryPermission({ mode: "readwrite" })) !== "granted")
+    throw failure("PERMISSION", "Подтвердите доступ к выбранной рабочей папке");
+  if (
+    !Number.isInteger(checkpointBytes) ||
+    checkpointBytes <= 0 ||
+    checkpointBytes > MAX_CHECKPOINT
+  )
+    throw failure("CONFIG", "Контрольная точка должна быть не больше 8 МБ");
+  return exclusive(root, info.key, async () => {
+    stop(signal);
+    const dir = await tempDirectory(root, info.key, true);
+    let receipt = await readReceipt(dir, info.key);
+    if (
+      receipt &&
+      ["complete", "committing"].includes(receipt.state) &&
+      (await receiptMatches(root, receipt, signal))
+    )
+      return commit(root, dir, receipt, info.path, signal, receipt.totalBytes);
+    let part = await partFile(dir);
+    if (!receipt) {
+      // Unowned temporary bytes are never accepted as a download prefix.
+      if (part) await dir.removeEntry("part.bin");
+      part = null;
+      receipt = {
+        version: VERSION,
+        key: info.key,
+        state: "pending",
+        bytesCommitted: 0,
+        totalBytes: info.expectedSize,
+        mime: "",
+        etag: "",
+        lastModified: "",
+        path: "",
+      };
+      await saveReceipt(dir, receipt);
+    }
+    let offset = part?.size || 0;
+    if (
+      (receipt.totalBytes && offset > receipt.totalBytes) ||
+      (info.expectedSize && offset > info.expectedSize)
+    )
+      throw failure("SIZE", "Временный файл больше ожидаемого размера");
+    if (receipt.state === "ready" || receipt.state === "committing")
+      return commit(root, dir, receipt, info.path, signal, offset);
+    // Without an entity validator, do not combine bytes from two requests.
+    if (
+      offset &&
+      ((!receipt.etag && !receipt.lastModified) ||
+        info.url.protocol === "data:")
+    )
+      offset = 0;
+    let resumedBytes = offset;
+    const controller = new AbortController();
+    const abort = () =>
+      controller.abort(
+        signal.reason ||
+          new DOMException("Загрузка приостановлена", "AbortError"),
+      );
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    let timer, reader, writer, response;
+    const timeout = (ms) => {
+      clearTimeout(timer);
+      timer = setTimeout(
+        () =>
+          controller.abort(
+            failure(
+              "TIMEOUT",
+              "Сервер слишком долго не отвечает; загрузку можно продолжить",
+            ),
+          ),
+        ms,
+      );
+    };
+    const progress = (received, state = "downloading") =>
+      onProgress({
+        bytesReceived: received,
+        bytesCommitted: receipt.bytesCommitted,
+        totalBytes: receipt.totalBytes || 0,
+        state,
+      });
+    try {
+      const requestHeaders = new Headers(info.asset ? {} : headers);
+      for (const name of [
+        "cookie",
+        "host",
+        "origin",
+        "referer",
+        "content-length",
+        "range",
+        "if-range",
+      ])
+        requestHeaders.delete(name);
+      if (offset) {
+        requestHeaders.set("Range", `bytes=${offset}-`);
+        requestHeaders.set("If-Range", receipt.etag || receipt.lastModified);
+      }
+      timeout(connectTimeoutMs);
+      try {
+        response = await abortable(
+          fetchImpl(info.url.href, {
+            headers: requestHeaders,
+            cache: "no-store",
+            credentials: info.asset ? "omit" : "include",
+            redirect: info.asset ? "follow" : "error",
+            signal: controller.signal,
+          }),
+          controller.signal,
+        );
+      } catch (error) {
+        if (controller.signal.aborted) throw controller.signal.reason;
+        throw failure(
+          "NETWORK",
+          "Не удалось загрузить файл. Проверьте сеть; перенаправление защищённой ссылки не поддерживается.",
+          { cause: error },
+        );
+      }
+      timeout(stallTimeoutMs);
+      if (
+        response.type === "opaqueredirect" ||
+        (response.status >= 300 && response.status < 400) ||
+        (!info.asset && response.redirected) ||
+        (response.url &&
+          info.url.protocol !== "data:" &&
+          new URL(response.url).protocol !== "https:")
+      )
+        throw failure(
+          "REDIRECT",
+          "Сервер перенаправил загрузку. Обновите библиотеку и повторите попытку.",
+        );
+      if (response.status === 401 || response.status === 403)
+        throw failure("AUTH", "Войдите в ЛитРес и обновите библиотеку", {
+          status: response.status,
+        });
+      if (response.status === 429)
+        throw failure(
+          "RATE_LIMIT",
+          "ЛитРес временно ограничил загрузки. Повторите позже.",
+          { status: 429, retryAfter: response.headers.get("retry-after") },
+        );
+      if (
+        response.status === 416 &&
+        offset &&
+        /^bytes \*\/\d+$/.test(response.headers.get("content-range") || "")
+      ) {
+        const total = Number(response.headers.get("content-range").slice(8));
+        const unchanged = receipt.etag
+          ? response.headers.get("etag") === receipt.etag
+          : receipt.lastModified &&
+            response.headers.get("last-modified") === receipt.lastModified;
+        if (
+          unchanged &&
+          total === offset &&
+          (!receipt.totalBytes || total === receipt.totalBytes) &&
+          (!info.expectedSize || total === info.expectedSize)
+        ) {
+          clearTimeout(timer);
+          if (
+            await looksLikeError(
+              part,
+              info.asset,
+              info.url.protocol === "data:",
+            )
+          )
+            throw failure("AUTH", "Вместо книги получена страница входа");
+          receipt.state = "ready";
+          receipt.bytesCommitted = total;
+          receipt.totalBytes = total;
+          await saveReceipt(dir, receipt);
+          const completed = await commit(
+            root,
+            dir,
+            receipt,
+            info.path,
+            signal,
+            resumedBytes,
+          );
+          progress(total, "complete");
+          return completed;
+        }
+        throw failure(
+          "RANGE",
+          "Сервер не подтвердил целостность сохранённой части файла",
+        );
+      }
+      if (response.status !== 200 && response.status !== 206)
+        throw failure("HTTP", `Сервер вернул HTTP ${response.status}`, {
+          status: response.status,
+        });
+      const mime = validateMime(
+        response,
+        info.asset,
+        info.url.protocol === "data:",
+      );
+      const contentLength = parseLength(response.headers.get("content-length"));
+      const encoding = response.headers.get("content-encoding");
+      if (
+        encoding &&
+        encoding !== "identity" &&
+        (offset || response.status === 206)
+      )
+        throw failure(
+          "RANGE",
+          "Докачка с преобразованием содержимого не поддерживается",
+        );
+      const etagRaw = response.headers.get("etag") || "";
+      const etag = etagRaw.startsWith("W/") ? "" : etagRaw;
+      const modified = response.headers.get("last-modified") || "";
+      let total;
+      if (response.status === 206) {
+        const range = rangeHeader(response.headers.get("content-range"));
+        if (
+          range.start !== offset ||
+          range.end !== range.total - 1 ||
+          (contentLength && contentLength !== range.end - range.start + 1) ||
+          (receipt.totalBytes &&
+            offset &&
+            receipt.totalBytes !== range.total) ||
+          (offset && receipt.etag && etag && receipt.etag !== etag) ||
+          (offset &&
+            !receipt.etag &&
+            receipt.lastModified &&
+            modified &&
+            receipt.lastModified !== modified)
+        )
+          throw failure(
+            "RANGE",
+            "Диапазон или версия файла изменились; повторите загрузку",
+          );
+        total = range.total;
+      } else {
+        // A 200 response to Range is a full replacement, never an append.
+        offset = 0;
+        resumedBytes = 0;
+        total =
+          encoding && encoding !== "identity"
+            ? info.expectedSize
+            : contentLength || info.expectedSize;
+      }
+      if (info.expectedSize && total && total !== info.expectedSize)
+        throw failure(
+          "SIZE",
+          "Размер ответа отличается от размера в библиотеке",
+        );
+      const handle = await dir.getFileHandle("part.bin", { create: true });
+      // Clear the old version before publishing a new validator. Otherwise a
+      // worker death could label the old prefix with the new response's ETag.
+      if (!offset) {
+        const reset = await handle.createWritable({
+          keepExistingData: false,
+          mode: "exclusive",
+        });
+        await reset.close();
+      }
+      receipt = {
+        ...receipt,
+        state: "pending",
+        bytesCommitted: offset,
+        totalBytes: total || info.expectedSize,
+        mime,
+        etag,
+        lastModified: modified,
+        path: "",
+      };
+      await saveReceipt(dir, receipt);
+      writer = await handle.createWritable({
+        keepExistingData: offset > 0,
+        mode: "exclusive",
+      });
+      if (offset) await writer.seek(offset);
+      let received = offset,
+        pending = 0;
+      const checkpoint = async (reopen) => {
+        stop(controller.signal);
+        await writer.close();
+        writer = null;
+        const actual = await handle.getFile();
+        if (actual.size !== received)
+          throw failure("SIZE", "Не удалось полностью записать временный файл");
+        receipt.bytesCommitted = received;
+        await saveReceipt(dir, receipt);
+        progress(received);
+        pending = 0;
+        if (reopen) {
+          writer = await handle.createWritable({
+            keepExistingData: true,
+            mode: "exclusive",
+          });
+          await writer.seek(received);
+        }
+      };
+      if (!response.body) throw failure("SIZE", "Сервер вернул пустой ответ");
+      reader = response.body.getReader();
+      progress(received);
+      while (true) {
+        stop(controller.signal);
+        timeout(stallTimeoutMs);
+        const { value, done } = await abortable(
+          reader.read(),
+          controller.signal,
+        );
+        if (done) break;
+        if (!(value instanceof Uint8Array))
+          throw failure("CONTENT", "Сервер вернул неподдерживаемые данные");
+        if (
+          receipt.totalBytes &&
+          received + value.byteLength > receipt.totalBytes
+        )
+          throw failure("SIZE", "Полученный файл больше ожидаемого размера");
+        for (let i = 0; i < value.byteLength; ) {
+          stop(controller.signal);
+          const count = Math.min(
+            value.byteLength - i,
+            checkpointBytes - pending,
+          );
+          await writer.write(value.subarray(i, i + count));
+          received += count;
+          pending += count;
+          i += count;
+          if (pending === checkpointBytes) await checkpoint(true);
+        }
+        progress(received);
+      }
+      if (
+        !received ||
+        (receipt.totalBytes && received !== receipt.totalBytes) ||
+        (info.expectedSize && received !== info.expectedSize)
+      )
+        throw failure(
+          "SIZE",
+          "Файл получен не полностью; загрузку можно продолжить",
+        );
+      await checkpoint(false);
+      clearTimeout(timer);
+      part = await handle.getFile();
+      if (
+        await looksLikeError(part, info.asset, info.url.protocol === "data:")
+      ) {
+        await dir.removeEntry("part.bin");
+        receipt.bytesCommitted = 0;
+        await saveReceipt(dir, receipt);
+        throw failure(
+          "AUTH",
+          "Вместо книги получена страница входа или сообщение сервера",
+        );
+      }
+      receipt.totalBytes = received;
+      receipt.state = "ready";
+      await saveReceipt(dir, receipt);
+      const completed = await commit(
+        root,
+        dir,
+        receipt,
+        info.path,
+        signal,
+        resumedBytes,
+      );
+      progress(received, "complete");
+      return completed;
+    } catch (error) {
+      if (writer) await writer.abort().catch(() => {});
+      if (controller.signal.aborted) throw controller.signal.reason;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      controller.abort();
+      if (reader) {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      } else if (response?.body) await response.body.cancel().catch(() => {});
+    }
+  });
+}

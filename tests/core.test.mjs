@@ -1,0 +1,553 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  normalizeBook,
+  normalizeFiles,
+  safeSegment,
+  buildFilePath,
+  selectFiles,
+  downloadUrl,
+  filterBooks,
+  formatBytes,
+  formatDuration,
+} from "../src/core.js";
+
+const grouped = {
+  payload: {
+    data: [
+      {
+        file_type: "unknown",
+        files: [
+          { id: 11, filename: "zip_story.zip", extension: null, size: 200 },
+          { id: 12, filename: "zip_story.zip", extension: null, size: 210 },
+          ...[
+            "fb2.zip",
+            "txt",
+            "txt.zip",
+            "rtf.zip",
+            "a6.pdf",
+            "mobi.prc",
+            "epub",
+            "ios.epub",
+            "fb3",
+          ].map((extension) => ({
+            id: 13,
+            filename: "zip_story.zip",
+            extension,
+            size: 300,
+          })),
+        ],
+      },
+    ],
+  },
+};
+
+test("real API shape: art_type 0 is text, 1 is audio; local state survives metadata refresh", () => {
+  const raw = {
+    payload: {
+      data: {
+        id: 42,
+        title: "Книга",
+        art_type: 0,
+        persons: [{ role: "author", full_name: "Автор" }],
+        rating: { rated_avg: 4.75 },
+        additional_info: { current_pages_or_seconds: 190 },
+        genres: [{ name: "Наука" }],
+        publication_date: "2025-01-01",
+        purchased_at: "2026-02-01",
+        cover_url: "/cover.jpg",
+      },
+    },
+  };
+  const book = normalizeBook(raw, {
+    favorite: true,
+    formatsLoaded: true,
+    files: [{ key: "f" }],
+    sid: "must-not-survive",
+  });
+  assert.equal(book.kind, "text");
+  assert.equal(book.pages, 190);
+  assert.equal(book.duration, 0);
+  assert.equal(book.rating, 4.75);
+  assert.equal(book.year, 2025);
+  assert.deepEqual(book.genres, ["Наука"]);
+  assert.equal(book.favorite, true);
+  assert.equal(book.formatsLoaded, true);
+  assert.equal(book.files.length, 1);
+  assert.ok(!("sid" in book));
+  assert.equal(
+    normalizeBook({
+      id: 3,
+      art_type: 1,
+      additional_info: { current_pages_or_seconds: 1955 },
+    }).duration,
+    1955,
+  );
+});
+
+test("text variants with one file ID remain distinct and null ZIP placeholders disappear", () => {
+  const files = normalizeFiles(grouped);
+  assert.equal(files.length, 9);
+  assert.equal(new Set(files.map((file) => file.key)).size, 9);
+  assert.ok(files.every((file) => file.id === "13" && file.kind === "text"));
+  assert.equal(
+    files.find((file) => file.format === "epub").filename,
+    "zip_story.epub",
+  );
+  assert.equal(
+    files.find((file) => file.format === "ios.epub").filename,
+    "zip_story.ios.epub",
+  );
+});
+
+test("live PDF, EPUB and alternate audio art types classify without dropping them from filters", () => {
+  const books = [4, 24, 23].map((art_type) =>
+    normalizeBook({
+      id: art_type,
+      art_type,
+      additional_info: { current_pages_or_seconds: 120 },
+    }),
+  );
+  assert.deepEqual(
+    books.map((book) => book.kind),
+    ["text", "text", "audio"],
+  );
+  assert.deepEqual(
+    books.map((book) => book.pages),
+    [120, 120, 0],
+  );
+  assert.deepEqual(
+    books.map((book) => book.duration),
+    [0, 0, 120],
+  );
+  assert.deepEqual(
+    filterBooks(books, { kind: "text" })
+      .map((book) => book.id)
+      .sort(),
+    ["24", "4"],
+  );
+  assert.equal(normalizeBook({ id: 99, art_type: null }).kind, "unknown");
+  for (const extension of ["pdf", "epub"]) {
+    const files = normalizeFiles([
+      {
+        file_type: `${extension}_book`,
+        files: [{ id: 1, filename: `book.${extension}`, extension: null }],
+      },
+      {
+        file_type: `introductory_fragment_${extension}`,
+        files: [{ id: 2, filename: `fragment.${extension}`, extension: null }],
+      },
+    ]);
+    assert.equal(files.length, 2);
+    assert.deepEqual(
+      selectFiles({ files }, { textFormats: [extension] }).map(
+        (file) => file.id,
+      ),
+      ["1"],
+    );
+  }
+});
+
+test("MP3 quality variants have distinct identities; fragment is explicitly marked", () => {
+  const files = normalizeFiles({
+    payload: {
+      data: [
+        "standard_quality_mp3",
+        "standard_quality_mp3_64kbps",
+        "introductory_fragment_mp3",
+      ].map((file_type) => ({
+        file_type,
+        files: [{ id: 1, filename: "001.mp3", size: 20 }],
+      })),
+    },
+  });
+  assert.deepEqual(
+    files.map((file) => file.format),
+    ["mp3-128", "mp3-64", "mp3-128"],
+  );
+  assert.equal(new Set(files.map((file) => file.key)).size, 3);
+  assert.equal(files[2].fragment, true);
+});
+
+test("normalization rejects malformed groups, deduplicates real repeated file identities", () => {
+  assert.throws(
+    () => normalizeFiles({ payload: { data: {} } }),
+    /неизвестный формат/,
+  );
+  const file = { id: 4, filename: "book.epub" };
+  assert.equal(
+    normalizeFiles([{ file_type: "unknown", files: [file, file, { id: 5 }] }])
+      .length,
+    1,
+  );
+});
+
+test("download URL replaces only terminal ZIP and does not apply extension twice", () => {
+  const file = normalizeFiles(grouped).find((file) => file.format === "epub");
+  assert.equal(
+    downloadUrl("42", file),
+    "https://www.litres.ru/download_book/42/13/zip_story.epub",
+  );
+  assert.throws(() => downloadUrl("../42", file), /ID/);
+  assert.throws(
+    () => downloadUrl("42", { ...file, filename: "../book.epub" }),
+    /имя/,
+  );
+  assert.throws(
+    () => downloadUrl("42", { format: "cover", url: "https://evil.test/x" }),
+    /адрес/,
+  );
+});
+
+test("safe path segments resist traversal, reserved Windows names, controls and UTF-8 overflow", () => {
+  for (const name of [
+    "..",
+    ".",
+    "/",
+    "\\",
+    "\u0000",
+    "CON",
+    "aux.txt",
+    "LPT1",
+    " тест. ",
+  ]) {
+    const segment = safeSegment(name);
+    assert.ok(segment && segment !== ".." && segment !== ".");
+    assert.ok(!/[<>:"/\\|?*\u0000-\u001f]/.test(segment));
+    assert.ok(!/[. ]$/.test(segment));
+  }
+  assert.equal(safeSegment("CON"), "_CON");
+  assert.ok(
+    new TextEncoder().encode(safeSegment("📚".repeat(120))).length <= 100,
+  );
+});
+
+test("paths separate books, formats and file IDs while placing metadata at book root", () => {
+  const book = {
+    id: "1",
+    title: "Название",
+    authors: ["Автор"],
+    series: [{ name: "Серия" }],
+  };
+  const a = { id: "7", key: "7:a:mp3", filename: "001.mp3", format: "mp3-128" };
+  const paths = [
+    buildFilePath(book, a),
+    buildFilePath({ ...book, id: "2" }, a),
+    buildFilePath(book, { ...a, format: "mp3-64" }),
+    buildFilePath(book, { ...a, id: "8", key: "8:a:mp3" }),
+  ];
+  assert.equal(new Set(paths).size, 4);
+  assert.ok(
+    buildFilePath(book, a, { layout: "author-title" }).includes(
+      "/Автор/Название [1]/",
+    ),
+  );
+  assert.ok(
+    buildFilePath(book, { format: "metadata", filename: "book.json" }).endsWith(
+      "/Название [1]/book.json",
+    ),
+  );
+  assert.ok(
+    buildFilePath(book, a, { folder: "../../CON", layout: "flat" })
+      .split("/")
+      .every((segment) => segment !== ".."),
+  );
+});
+
+test("long names keep format identity and requested nested folder", () => {
+  const book = { id: "1", title: "x".repeat(300), authors: [] };
+  const files = normalizeFiles([
+    {
+      file_type: "unknown",
+      files: ["epub", "fb2.zip"].map((extension) => ({
+        id: 7,
+        filename: `${"a".repeat(300)}.zip`,
+        extension,
+      })),
+    },
+  ]);
+  const paths = files.map((file) =>
+    buildFilePath(book, file, { folder: "a/b/c/d/e", layout: "flat" }),
+  );
+  assert.notEqual(paths[0], paths[1]);
+  assert.ok(paths.every((path) => path.startsWith("a/b/c/d/e/")));
+  assert.ok(paths[0].endsWith(".epub"));
+  assert.ok(paths[1].endsWith(".fb2.zip"));
+});
+
+test("selection never silently changes formats and always excludes fragments", () => {
+  const files = normalizeFiles(grouped);
+  files.push({ id: "2", format: "mp3-128", kind: "audio", fragment: false });
+  files.push({ id: "3", format: "mp3-zip", kind: "audio", fragment: true });
+  assert.deepEqual(
+    selectFiles({ files }).map((file) => file.format),
+    ["epub"],
+  );
+  assert.equal(
+    selectFiles({ files }, { textFormats: ["pdf"], audioFormat: "m4b" }).length,
+    0,
+  );
+  assert.equal(selectFiles({ files }, { allFormats: true }).length, 10);
+});
+
+test("filters compose without mutating catalog and sort numeric metadata predictably", () => {
+  const books = [
+    {
+      id: "2",
+      title: "Бета",
+      authors: ["Автор"],
+      genres: ["Наука"],
+      series: [{ name: "Серия" }],
+      kind: "audio",
+      status: "new",
+      rating: 4.8,
+      year: 2025,
+      duration: 4000,
+      formats: ["mp3-zip"],
+      favorite: true,
+    },
+    {
+      id: "1",
+      title: "Альфа",
+      authors: ["Другой"],
+      kind: "text",
+      status: "downloaded",
+      rating: 3.1,
+      year: 2024,
+      duration: 0,
+      formats: ["epub"],
+    },
+  ];
+  assert.deepEqual(
+    filterBooks(books, {
+      search: "АВТОР бета",
+      kind: "audio",
+      status: "new",
+      author: "Автор",
+      series: "Серия",
+      genre: "Наука",
+      minRating: 4,
+      year: 2025,
+      minDuration: 3600,
+      maxDuration: 5000,
+      format: "mp3-zip",
+      favorite: true,
+    }).map((book) => book.id),
+    ["2"],
+  );
+  assert.deepEqual(
+    filterBooks(books, { sort: "title" }).map((book) => book.id),
+    ["1", "2"],
+  );
+  assert.deepEqual(
+    filterBooks(books, { sort: "rating" }).map((book) => book.id),
+    ["2", "1"],
+  );
+  assert.deepEqual(
+    books.map((book) => book.id),
+    ["2", "1"],
+  );
+});
+
+test("detail narrators survive a partial library refresh and explicit updates replace them", () => {
+  const details = normalizeBook({
+    id: 42,
+    art_type: 23,
+    persons: [
+      { role: "author", full_name: "Михаил Речной" },
+      { role: "reader", full_name: " Артём Рассказов " },
+      { role: "reader", full_name: "Артём Рассказов" },
+      { role: "reader", full_name: "" },
+      { role: "narrator", name: "Мария Голосова" },
+    ],
+  });
+  assert.deepEqual(details.narrators, ["Артём Рассказов", "Мария Голосова"]);
+  const partial = normalizeBook(
+    { id: 42, persons: [{ role: "author", full_name: "Михаил Речной" }] },
+    details,
+  );
+  assert.deepEqual(partial.narrators, details.narrators);
+  const next = normalizeBook(
+    { id: 42, persons: [], narrators: [{ full_name: "Ольга Снежная" }] },
+    partial,
+  );
+  assert.deepEqual(next.narrators, ["Ольга Снежная"]);
+  assert.deepEqual(
+    normalizeBook({ id: 42, narrators: [] }, next).narrators,
+    [],
+  );
+});
+
+test("search finds any narrator across ё/е and combines words with titles and author names", () => {
+  const books = [
+    {
+      id: "1",
+      title: "За пределами карты",
+      authors: ["Павел Дальний"],
+      narrators: ["Артём Рассказов", "Мария Голосова"],
+    },
+    {
+      id: "2",
+      title: "Зимняя сказка",
+      authors: ["Ирина Метель"],
+      narrators: ["Артем Рассказов"],
+    },
+    { id: "3", title: "Тишина" },
+  ];
+  const search = (value) =>
+    filterBooks(books, { search: value, sort: "title" }).map((b) => b.id);
+  assert.deepEqual(search("АРТЕМ рассказов"), ["1", "2"]);
+  assert.deepEqual(search("артём"), ["1", "2"]);
+  assert.deepEqual(search("голосова   карты дальний"), ["1"]);
+  assert.deepEqual(search("Голосова зима"), []);
+});
+
+test("exact narrator filters distinguish author credits and intersect other constraints", () => {
+  const books = [
+    {
+      id: "1",
+      title: "Путешествие",
+      kind: "audio",
+      authors: ["Павел Дальний"],
+      narrators: ["Иван Тихий", "Мария Голосова"],
+      formats: ["m4b"],
+      status: "new",
+      favorite: true,
+    },
+    {
+      id: "2",
+      title: "Сказки",
+      kind: "audio",
+      authors: ["Иван Тихий"],
+      narrators: ["Мария Голосова"],
+      formats: ["mp3-128"],
+      status: "downloaded",
+    },
+    {
+      id: "3",
+      title: "Путешествие",
+      kind: "text",
+      authors: ["Мария Голосова"],
+    },
+  ];
+  const ids = (options) =>
+    filterBooks(books, { sort: "title", ...options }).map((b) => b.id);
+  const narrator = "Мария Голосова";
+  assert.deepEqual(ids({ narrator }), ["1", "2"]);
+  assert.deepEqual(ids({ narrator: "Голосова" }), []);
+  assert.deepEqual(ids({ narrator: "Иван Тихий" }), ["1"]);
+  assert.deepEqual(
+    ids({
+      narrator,
+      search: "тихий",
+      kind: "audio",
+      author: "Павел Дальний",
+      format: "m4b",
+      status: "new",
+      favorite: true,
+    }),
+    ["1"],
+  );
+  assert.deepEqual(ids({ narrator, format: "mp3-128" }), ["2"]);
+  assert.deepEqual(ids({ narrator, kind: "text" }), []);
+  assert.equal(ids({ narrator: "" }).length, 3);
+});
+
+test("display helpers handle missing and zero metadata", () => {
+  assert.equal(formatBytes(0), "0 Б");
+  assert.equal(formatBytes(1024), "1 КБ");
+  assert.equal(formatDuration(3661), "1 ч 1 мин");
+  assert.equal(formatDuration(null), "0 мин");
+});
+
+test("download name masks preserve extensions and support numbered audio tracks", async () => {
+  const { formatFilenameTemplate } = await import("../src/core.js");
+  const book = { id: "77", title: "Книга", authors: ["Автор"], files: [] };
+  const file = { id: "12", key: "12", filename: "007.mp3", format: "mp3-128" };
+  assert.equal(
+    formatFilenameTemplate(book, file, "{author} — {title} — {track:03}"),
+    "Автор — Книга — 007.mp3",
+  );
+  assert.equal(
+    formatFilenameTemplate(
+      book,
+      { ...file, filename: "book.fb2.zip", extension: "fb2.zip" },
+      "{title}.{ext}",
+    ),
+    "Книга.fb2.zip",
+  );
+  assert.throws(
+    () => formatFilenameTemplate(book, file, "../{title}"),
+    /разделителей/,
+  );
+  assert.throws(
+    () => formatFilenameTemplate(book, file, "{unknown}"),
+    /Неизвестное/,
+  );
+  assert.throws(
+    () => formatFilenameTemplate(book, file, "{constructor}"),
+    /Неизвестное/,
+  );
+  assert.throws(
+    () => formatFilenameTemplate(book, file, "{author:03}"),
+    /Неизвестное/,
+  );
+  assert.equal(
+    formatFilenameTemplate(
+      book,
+      { ...file, filename: "BOOK.EPUB", extension: "epub" },
+      "{filename}",
+    ),
+    "BOOK.epub",
+  );
+  assert.equal(
+    formatFilenameTemplate(book, { ...file, filename: "README" }, "{filename}"),
+    "README",
+  );
+  assert.equal(
+    formatFilenameTemplate(
+      { ...book, title: "JavaScript {} и []" },
+      file,
+      "{title}",
+    ),
+    "JavaScript {} и [].mp3",
+  );
+});
+
+test("multiple audio formats and full backups include every full file without fragments", () => {
+  const files = [
+    { key: "chapter1", format: "mp3-128", kind: "audio" },
+    { key: "chapter2", format: "mp3-128", kind: "audio" },
+    { key: "quality64", format: "mp3-64", kind: "audio" },
+    { key: "archive", format: "mp3-zip", kind: "audio" },
+    { key: "m4b", format: "m4b", kind: "audio" },
+    { key: "epub", format: "epub", kind: "text" },
+    { key: "fb2", format: "fb2.zip", kind: "text" },
+    { key: "fragment", format: "mp3-128", kind: "audio", fragment: true },
+  ];
+  assert.deepEqual(
+    selectFiles(
+      { files },
+      { audioFormats: ["mp3-128", "m4b"], textFormats: ["epub", "fb2.zip"] },
+    ).map((f) => f.key),
+    ["chapter1", "chapter2", "m4b", "epub", "fb2"],
+  );
+  assert.equal(
+    selectFiles(
+      { files },
+      { allFormats: true, audioFormats: [], textFormats: [] },
+    ).length,
+    7,
+  );
+  assert.deepEqual(
+    selectFiles({ files }, { audioFormats: [], textFormats: [] }),
+    [],
+  );
+  const path = buildFilePath(
+    { id: "10", title: "Book", authors: ["Author"] },
+    files[0],
+    { destination: "folder", folder: "LitRes" },
+  );
+  assert.ok(path.startsWith("Author/Book [10]/"));
+  assert.ok(!path.startsWith("LitRes/"));
+});

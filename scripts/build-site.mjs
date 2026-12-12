@@ -1,0 +1,173 @@
+import { zipSync } from "../src/vendor/fflate.js";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const read = (path) => readFileSync(join(root, path), "utf8");
+const dest = join(root, "dist", "site");
+const { version, minimum_chrome_version: minimum } = JSON.parse(
+  read("manifest.json"),
+);
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid version");
+const assets = {
+  "LICENSE.txt": "LICENSE",
+  "icon.svg": "icons/icon.svg",
+  "cabinet.png": "site/cabinet.png",
+  "tour-reader.png": "site/tour-reader.png",
+  "tour-player.png": "site/tour-player.png",
+  "tour-litres.png": "site/tour-litres.png",
+  "tour-editor.png": "site/tour-editor.png",
+
+  "style.css": "site/style.css",
+  "site.js": "site/site.js",
+};
+let size;
+for (const type of ["extension", "source"]) {
+  const file = `dowlit-${type}-${version}.zip`;
+  const sha = file + ".sha256";
+  const data = readFileSync(join(root, "dist", file));
+  const digest = createHash("sha256").update(data).digest("hex");
+  if (read("dist/" + sha).trim() !== `${digest}  ${file}`)
+    throw new Error(`Invalid checksum for ${file}`);
+  assets[file] = "dist/" + file;
+  assets[sha] = "dist/" + sha;
+  if (type === "extension") size = Math.ceil(data.length / 1024) + " КиБ";
+}
+const index = read("site/index.html")
+  .replaceAll("{{version}}", version)
+  .replaceAll("{{minimum}}", minimum)
+  .replaceAll("{{size}}", size);
+
+// A small text-only Markdown subset for the bundled guide and privacy notice.
+// No runtime renderer, network access or HTML from documents.
+const escape = (value) =>
+  value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+const format = (value) =>
+  escape(value)
+    .replace(/\x60([^\x60]+)\x60/g, "<code>$1</code>")
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+const anchors = new Map([
+  ["Скачивание и форматы", "download"],
+  ["Имена, теги и архивы", "organize"],
+  ["Плеер и клавиши", "player"],
+  ["Перенос на другой компьютер", "portable"],
+]);
+function documentPage(path) {
+  const [heading, ...blocks] = read(path)
+    .trim()
+    .replaceAll("\r\n", "\n")
+    .split(/\n\s*\n/);
+  if (!heading.startsWith("# ")) throw new Error("Missing title in " + path);
+  const title = escape(heading.slice(2));
+  const toc = [];
+  const body = blocks
+    .map((block) => {
+      if (block.startsWith("## ")) {
+        const label = block.slice(3);
+        const id = anchors.get(label) || "section-" + (toc.length + 1);
+        toc.push(`<a href="#${id}">${format(label)}</a>`);
+        return `<h2 id="${id}">${format(label)}</h2>`;
+      }
+      if (block.startsWith("### ")) return `<h3>${format(block.slice(4))}</h3>`;
+      const marker = /^(?:-|\d+\.) /;
+      if (marker.test(block)) {
+        const tag = block.startsWith("- ") ? "ul" : "ol";
+        const items = block
+          .split(/\n(?=(?:-|\d+\.) )/)
+          .map((item) => `<li>${format(item.replace(marker, ""))}</li>`);
+        return `<${tag}>${items.join("")}</${tag}>`;
+      }
+      return `<p>${format(block)}</p>`;
+    })
+    .join("\n");
+  return `<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${title} · Dowlit ${version}</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">К содержимому</a>
+<header>
+  <nav class="wrap nav" aria-label="Основная навигация">
+    <a href="index.html" class="brand"><img src="icon.svg" alt="" width="40" height="40">dowlit</a>
+    <a href="index.html">О расширении</a>
+    <a class="nav-cta" href="index.html#install">Установка</a>
+  </nav>
+</header>
+<main id="main" class="wrap guide">
+  <h1>${title}</h1>
+  <div class="guide-layout">
+    <nav class="toc" aria-label="Содержание">${toc.join("")}</nav>
+    <article class="guide-body">${body}</article>
+  </div>
+</main>
+<footer><div class="wrap footnote">
+  <span>Dowlit ${version}</span>
+  <a href="guide.html">Руководство</a>
+  <a href="privacy.html">Приватность</a>
+  <a href="index.html#code">Исходный код</a>
+</div></footer>
+</body>
+</html>`;
+}
+const pages = {
+  "index.html": index,
+  "guide.html": documentPage("docs/GUIDE.md"),
+  "changes.html": documentPage("docs/CHANGELOG.md"),
+  "privacy.html": documentPage("PRIVACY.md"),
+};
+for (const [name, html] of Object.entries(pages)) {
+  for (const [, link] of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
+    if (link === "https://www.litres.ru/") continue;
+    const [file, fragment] = link.split("#");
+    if (Object.hasOwn(assets, file)) continue;
+    const page = pages[file || name];
+    if (!page || (fragment && !page.includes(`id="${fragment}"`)))
+      throw new Error(`Broken link in ${name}: ${link}`);
+  }
+}
+rmSync(dest, { recursive: true, force: true });
+mkdirSync(dest, { recursive: true });
+for (const [name, path] of Object.entries(assets))
+  copyFileSync(join(root, path), join(dest, name));
+for (const [name, html] of Object.entries(pages))
+  writeFileSync(join(dest, name), html);
+console.log(`Product page: ${join(dest, "index.html")}`);
+
+// Bundle exactly the pages and resources above, without any other dist files.
+const siteName = "dowlit-site-" + version + ".zip";
+const siteEntries = Object.fromEntries(
+  [...Object.keys(assets), ...Object.keys(pages)]
+    .sort()
+    .map((name) => [name, readFileSync(join(dest, name))]),
+);
+const siteBytes = zipSync(siteEntries, {
+  level: 6,
+  mtime: new Date(2000, 0, 1),
+});
+writeFileSync(join(root, "dist", siteName), siteBytes);
+writeFileSync(
+  join(root, "dist", siteName + ".sha256"),
+  createHash("sha256").update(siteBytes).digest("hex") + "  " + siteName + "\n",
+);
+const instructions = read("docs/GUIDE.md")
+  .replace(/^#{1,4} /gm, "")
+  .replaceAll("**", "")
+  .replaceAll(String.fromCharCode(96), "");
+writeFileSync(join(root, "dist", "Установка.txt"), instructions);
+console.log("Built " + siteName);

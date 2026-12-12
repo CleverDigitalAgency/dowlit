@@ -1,0 +1,879 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="theme.js"></script>
+    <title>dowlit — ваша книжная полка</title>
+    <link rel="stylesheet" href="library.css" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="folder-address.css" />
+    <link rel="stylesheet" href="listening.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Перейти к библиотеке</a>
+    <div id="demo-banner" class="demo-banner" hidden>
+      Демонстрация интерфейса · вымышленные книги · реальные загрузки отключены
+    </div>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Основная навигация">
+        <a
+          class="brand"
+          href="cabinet.html"
+          aria-label="Открыть кабинет"
+          title="Открыть кабинет"
+        >
+          <span class="brand-mark" aria-hidden="true">d<span>↓</span></span>
+          <span class="brand-name">dowlit</span>
+          <span class="version" id="app-version" title="Версия расширения"
+            >1.5.0</span
+          >
+        </a>
+        <nav id="navigation">
+          <button class="nav-item active" data-route="library">
+            <span data-icon="library"></span><span>Мой ЛитРес</span
+            ><span class="nav-count" id="nav-total">0</span>
+          </button>
+          <a class="nav-item" href="local.html" aria-label="На компьютере"
+            ><span data-icon="folder"></span><span>На компьютере</span></a
+          >
+          <button class="nav-item" data-route="new">
+            <span data-icon="sparkles"></span><span>Новое</span
+            ><span class="nav-count accent" id="nav-new" hidden>0</span>
+          </button>
+          <button class="nav-item" data-route="favorites">
+            <span data-icon="heart"></span><span>Избранное</span>
+          </button>
+          <button class="nav-item" data-route="downloads">
+            <span data-icon="download"></span><span>Загрузки</span
+            ><span class="nav-count" id="nav-active" hidden>0</span>
+          </button>
+          <a
+            class="nav-item"
+            id="player-link"
+            href="player.html"
+            target="_blank"
+            aria-label="Аудиоплеер"
+            ><span data-icon="headphones"></span><span>Аудиоплеер</span></a
+          >
+        </nav>
+        <div class="sidebar-bottom">
+          <button class="nav-item" data-route="settings">
+            <span data-icon="settings"></span><span>Настройки</span>
+          </button>
+          <div class="account-card">
+            <span class="account-avatar" data-icon="user"></span>
+            <div>
+              <strong id="account-label">ЛитРес не подключён</strong
+              ><span id="account-status">Начните с подключения</span>
+            </div>
+            <span id="account-dot" class="status-dot"></span>
+          </div>
+        </div>
+      </aside>
+      <div class="workspace">
+        <header class="topbar">
+          <div class="topbar-label">
+            <span class="small-logo">d↓</span
+            ><span id="breadcrumb">Моя библиотека</span
+            ><span class="topbar-divider">/</span
+            ><span class="topbar-muted">Ваше пространство для книг</span>
+          </div>
+          <div class="topbar-actions">
+            <span id="sync-status" class="sync-status"></span
+            ><button
+              id="sync-btn"
+              class="button button-small button-outline"
+              data-action="sync"
+            >
+              <span data-icon="refresh"></span><span>Обновить</span>
+            </button>
+            <label class="theme-switch" title="Тема оформления"></label>
+          </div>
+        </header>
+        <div
+          class="destination-bar"
+          role="region"
+          aria-label="Папка сохранения"
+        >
+          <span class="destination-icon" data-icon="folder"></span>
+          <div class="destination-info">
+            <strong id="destination-name">Папка загрузок Chrome / LitRes</strong
+            ><span id="destination-description"
+              >Место сохранения новых книг</span
+            >
+          </div>
+          <button
+            id="choose-destination"
+            class="button button-primary button-small"
+            data-action="choose-destination"
+          >
+            <span data-icon="folder"></span><span>Добавить папку</span>
+          </button>
+          <div
+            id="destination-tabs"
+            class="destination-tabs"
+            role="group"
+            aria-label="Папки для новых загрузок"
+          ></div>
+        </div>
+        <main id="main" tabindex="-1">
+          <section
+            id="auth-banner"
+            class="auth-banner"
+            aria-labelledby="auth-banner-title"
+            hidden
+          >
+            <span class="auth-banner-icon" data-icon="link"></span>
+            <div class="auth-banner-body">
+              <h2 id="auth-banner-title">Войдите снова, чтобы продолжить</h2>
+              <p id="auth-banner-description">
+                Ваша библиотека сохранена. Новые загрузки приостановлены до
+                подтверждения входа.
+              </p>
+              <p
+                id="auth-banner-feedback"
+                class="auth-feedback"
+                role="status"
+                hidden
+              ></p>
+            </div>
+            <div class="auth-banner-actions">
+              <a
+                class="button button-outline button-small"
+                href="https://www.litres.ru/"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Открыть ЛитРес <span data-icon="external"></span></a
+              ><button
+                id="reauth-btn"
+                class="button button-primary button-small connect-button"
+                data-action="connect"
+              >
+                Я вошёл — проверить
+              </button>
+            </div>
+          </section>
+          <section id="connection-view" class="connection-view" hidden>
+            <div class="welcome-art" aria-hidden="true">
+              <div class="art-book art-book-one">
+                <span>ВАША<br />ИСТОРИЯ</span><i>01</i>
+              </div>
+              <div class="art-book art-book-two">
+                <span>МЕЖДУ<br />СТРОК</span><i>02</i>
+              </div>
+              <div class="art-leaf">✳</div>
+            </div>
+            <div class="eyebrow">ВАШИ ПОКУПКИ</div>
+            <h1>Подключите <em>ЛитРес</em></h1>
+            <p class="welcome-description">
+              Сохраняйте книги из своей библиотеки ЛитРес, следите за новинками
+              и собирайте коллекцию на компьютере.
+            </p>
+            <div class="welcome-steps">
+              <div class="welcome-step">
+                <b>1</b>
+                <div>
+                  <strong>Войдите на ЛитРес</strong
+                  ><small>В обычном окне этого браузера.</small>
+                </div>
+              </div>
+              <div class="welcome-step">
+                <b>2</b>
+                <div>
+                  <strong>Вернитесь сюда</strong
+                  ><small>Проверим вход и найдём ваши книги.</small>
+                </div>
+              </div>
+            </div>
+            <div class="welcome-actions">
+              <a
+                class="button button-outline"
+                href="https://www.litres.ru/"
+                target="_blank"
+                rel="noopener noreferrer"
+                ><span data-icon="external"></span>Открыть ЛитРес</a
+              ><button
+                id="welcome-connect"
+                class="button button-primary connect-button"
+                data-action="connect"
+              >
+                <span data-icon="link"></span>Я вошёл — проверить вход
+              </button>
+            </div>
+            <div
+              id="welcome-auth-message"
+              class="welcome-auth-message"
+              role="status"
+              hidden
+            ></div>
+            <p class="privacy-note">
+              <span data-icon="shield"></span>Пароль вводится только на сайте
+              ЛитРес. Здесь ничего копировать не нужно.
+            </p>
+            <p class="welcome-tip">
+              Уже вошли? Просто нажмите «Проверить вход». Первая проверка может
+              занять немного времени.
+            </p>
+          </section>
+          <section id="catalog-view" hidden>
+            <div class="page-heading">
+              <div>
+                <div class="eyebrow" id="catalog-eyebrow">
+                  КНИГИ, КОТОРЫЕ ВЫ ВЫБРАЛИ
+                </div>
+                <h1 id="catalog-title">
+                  Моя библиотека <span id="heading-count">0</span>
+                </h1>
+                <p id="catalog-description">
+                  Соберите всё любимое в одном месте. И сохраните себе.
+                </p>
+              </div>
+              <div class="catalog-actions">
+                <button
+                  class="button button-primary"
+                  id="save-selected-top"
+                  data-action="preview-selection"
+                >
+                  <span data-icon="download"></span>Скачать выбранные
+                </button>
+                <button
+                  id="backup-library"
+                  title="Все книги и все форматы, независимо от фильтров"
+                  class="button button-outline"
+                  data-action="preview-library"
+                >
+                  <span data-icon="database"></span>Полный бэкап библиотеки
+                </button>
+                <span class="backup-caption"
+                  >Все книги · все доступные форматы</span
+                >
+              </div>
+            </div>
+            <div class="stats-row">
+              <div class="stat-card">
+                <span class="stat-icon" data-icon="library"></span>
+                <div>
+                  <span>В библиотеке</span><strong id="stat-total">0</strong>
+                </div>
+                <span class="stat-decoration">Всё ваше</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-icon green" data-icon="check-circle"></span>
+                <div>
+                  <span>Сохранено</span><strong id="stat-downloaded">0</strong>
+                </div>
+                <span class="stat-decoration">Рядом, даже офлайн</span>
+              </div>
+              <div class="stat-card new-stat">
+                <span class="stat-icon" data-icon="sparkles"></span>
+                <div>
+                  <span>Новые книги</span><strong id="stat-new">0</strong>
+                </div>
+                <button
+                  class="text-button"
+                  data-route="new"
+                  aria-label="Посмотреть новые книги"
+                >
+                  Посмотреть <span data-icon="arrow-right"></span>
+                </button>
+              </div>
+            </div>
+            <div class="catalog-toolbar">
+              <div class="kind-tabs" role="group" aria-label="Тип книг">
+                <button data-kind="all" class="active">Все книги</button
+                ><button data-kind="text">
+                  <span data-icon="book"></span>Электронные</button
+                ><button data-kind="audio">
+                  <span data-icon="headphones"></span>Аудиокниги
+                </button>
+              </div>
+              <label class="search-field"
+                ><span data-icon="search"></span
+                ><input
+                  id="search"
+                  type="search"
+                  placeholder="Название, автор, чтец, серия"
+                  aria-label="Поиск книг по названию, автору, чтецу или серии"
+                /><kbd>⌘ K</kbd></label
+              >
+            </div>
+            <div class="filter-toolbar">
+              <div class="filter-toolbar-left">
+                <button
+                  id="filters-toggle"
+                  class="button button-outline button-small"
+                  data-action="toggle-filters"
+                  aria-expanded="false"
+                  aria-controls="filters-panel"
+                >
+                  <span data-icon="sliders"></span>Фильтры<span
+                    id="filter-count"
+                    class="filter-count"
+                    hidden
+                  ></span></button
+                ><span id="visible-count" class="muted">0 книг</span
+                ><button
+                  id="clear-filters"
+                  class="text-button"
+                  data-action="clear-filters"
+                  hidden
+                >
+                  Сбросить
+                </button>
+              </div>
+              <div class="filter-toolbar-right">
+                <label class="sort-label"
+                  ><span>Порядок:</span
+                  ><select id="sort" aria-label="Сортировка">
+                    <option value="title">по названию</option>
+                    <option value="newest">сначала новые</option>
+                    <option value="author">по автору</option>
+                    <option value="rating">по рейтингу</option>
+                    <option value="duration">по длительности</option>
+                  </select></label
+                >
+                <div
+                  class="view-switch"
+                  role="group"
+                  aria-label="Вид библиотеки"
+                >
+                  <button
+                    class="icon-button active"
+                    data-view="grid"
+                    aria-label="Плитка"
+                    aria-pressed="true"
+                  >
+                    <span data-icon="grid"></span></button
+                  ><button
+                    class="icon-button"
+                    data-view="list"
+                    aria-label="Список"
+                    aria-pressed="false"
+                  >
+                    <span data-icon="list"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div id="filters-panel" class="filters-panel" hidden>
+              <label
+                >Автор<select id="filter-author">
+                  <option value="">Все авторы</option>
+                </select></label
+              ><label id="narrator-filter" hidden
+                >Чтец<select id="filter-narrator">
+                  <option value="">Все чтецы</option>
+                </select></label
+              ><label
+                >Серия<select id="filter-series">
+                  <option value="">Все серии</option>
+                </select></label
+              ><label
+                >Жанр<select id="filter-genre">
+                  <option value="">Все жанры</option>
+                </select></label
+              ><label
+                >Формат<select id="filter-format">
+                  <option value="">Все форматы</option>
+                </select></label
+              ><label
+                >Рейтинг<select id="filter-rating">
+                  <option value="">Любой</option>
+                  <option value="4">От 4,0</option>
+                  <option value="4.5">От 4,5</option>
+                  <option value="4.8">От 4,8</option>
+                </select></label
+              ><label
+                >Год<select id="filter-year">
+                  <option value="">Любой год</option>
+                </select></label
+              ><label
+                >Длительность<select id="filter-duration">
+                  <option value="">Любая</option>
+                  <option value="0:10800">До 3 часов</option>
+                  <option value="10800:36000">3–10 часов</option>
+                  <option value="36000:0">От 10 часов</option>
+                </select></label
+              ><label
+                >Состояние<select id="filter-status">
+                  <option value="">Все книги</option>
+                  <option value="new">Новое</option>
+                  <option value="pending">Не скачано</option>
+                  <option value="downloaded">Скачано</option>
+                  <option value="partial">Частично</option>
+                  <option value="failed">Есть ошибка</option>
+                  <option value="missing">Файл отсутствует</option>
+                  <option value="unknown">Наличие не подтверждено</option>
+                </select></label
+              >
+              <div class="filter-help">
+                <span data-icon="info"></span
+                ><span
+                  >Фильтр форматов использует загруженные сведения о
+                  книгах.</span
+                ><button class="text-button" data-action="enrich">
+                  Обновить форматы
+                </button>
+              </div>
+            </div>
+            <div class="selection-row">
+              <label class="checkbox-label"
+                ><input id="select-all" type="checkbox" />Выбрать
+                показанные</label
+              ><span id="selection-label"></span
+              ><button
+                id="mark-seen"
+                class="text-button"
+                data-action="mark-seen"
+                hidden
+              >
+                Отметить просмотренными
+              </button>
+            </div>
+            <div
+              id="books"
+              class="books-grid"
+              aria-live="polite"
+              aria-busy="false"
+            ></div>
+            <div id="empty-catalog" class="empty-state" hidden>
+              <span class="empty-icon" data-icon="search"></span>
+              <h2 id="empty-title">Здесь пока тихо</h2>
+              <p id="empty-description">
+                Попробуйте изменить фильтры или поиск.
+              </p>
+              <button class="button button-outline" data-action="clear-filters">
+                Сбросить фильтры
+              </button>
+            </div>
+            <footer class="catalog-footer">
+              <span id="footer-count"></span
+              ><span
+                ><span data-icon="shield"></span>Каталог хранится в этом
+                браузере</span
+              >
+            </footer>
+          </section>
+          <section id="downloads-view" hidden>
+            <div class="page-heading">
+              <div>
+                <div class="eyebrow">ВАША ЛИЧНАЯ КОПИЯ</div>
+                <h1>Загрузки <span id="jobs-count">0</span></h1>
+                <p>Закрытие этой страницы не удаляет очередь.</p>
+              </div>
+              <button
+                class="button button-outline"
+                data-action="open-downloads"
+              >
+                <span data-icon="folder"></span>Загрузки Chrome
+              </button>
+            </div>
+            <div class="queue-summary" id="queue-summary"></div>
+            <div class="queue-toolbar">
+              <div class="kind-tabs" role="group" aria-label="Фильтр загрузок">
+                <button data-job-filter="all" class="active">Все</button
+                ><button data-job-filter="active">В процессе</button
+                ><button data-job-filter="completed">Готово</button
+                ><button data-job-filter="failed">С ошибкой</button>
+              </div>
+              <div class="queue-actions">
+                <button
+                  class="button button-small button-outline"
+                  data-action="pause-all"
+                >
+                  <span data-icon="pause"></span>Пауза</button
+                ><button
+                  class="button button-small button-outline"
+                  data-action="resume-all"
+                >
+                  <span data-icon="play"></span>Продолжить</button
+                ><button
+                  class="button button-small button-outline"
+                  data-action="retry-failed"
+                >
+                  <span data-icon="refresh"></span>Повторить ошибки</button
+                ><button class="text-button danger" data-action="cancel-all">
+                  Отменить все
+                </button>
+              </div>
+            </div>
+            <div id="jobs" class="jobs-list" aria-live="polite"></div>
+            <div id="empty-jobs" class="empty-state" hidden>
+              <span class="empty-icon" data-icon="download"></span>
+              <h2>Здесь появятся ваши загрузки</h2>
+              <p>Выберите книги и форматы в библиотеке.</p>
+              <button class="button button-primary" data-route="library">
+                Открыть библиотеку<span data-icon="arrow-right"></span>
+              </button>
+            </div>
+          </section>
+          <section id="settings-view" hidden>
+            <div class="page-heading">
+              <div>
+                <div class="eyebrow">УСТРОЙТЕ ВСЁ ПО-СВОЕМУ</div>
+                <h1>Настройки</h1>
+                <p>Ваши предпочтения для новых загрузок и обновлений.</p>
+              </div>
+            </div>
+            <form id="settings-form">
+              <div class="settings-section">
+                <div class="settings-section-title">
+                  <span data-icon="folder"></span>
+                  <div>
+                    <h2>Сохранение книг</h2>
+                    <p>
+                      Выберите место для новых загрузок и порядок файлов внутри.
+                    </p>
+                  </div>
+                </div>
+                <div class="settings-fields">
+                  <label
+                    >Куда скачивать<select name="destination">
+                      <option value="folder">В выбранную папку</option>
+                      <option value="downloads">
+                        В папку загрузок Chrome
+                      </option></select
+                    ><span class="field-help"
+                      >Выберите папку кнопкой в шапке. Смена места действует для
+                      новых задач; уже созданные сохраняют своё
+                      назначение.</span
+                    ></label
+                  >
+                  <label
+                    >Подпапка для загрузок Chrome<input
+                      name="folder"
+                      type="text"
+                      placeholder="LitRes"
+                      maxlength="100"
+                      required
+                    /><span class="field-help"
+                      >Например LitRes. При прямом сохранении используем
+                      выбранную папку без дополнительного уровня.</span
+                    ></label
+                  ><label
+                    >Порядок в папках<select name="layout">
+                      <option value="author-series">
+                        Автор → серия → книга
+                      </option>
+                      <option value="author-title">Автор → книга</option>
+                      <option value="flat">Книга</option>
+                    </select></label
+                  >
+                  <label
+                    >Шаблон имени скачиваемого файла<input
+                      name="filenameTemplate"
+                      type="text"
+                      placeholder="По умолчанию — устойчивые уникальные имена"
+                      maxlength="300"
+                      spellcheck="false"
+                    /><span class="field-help"
+                      >Например: {author} — {title} — {track:03}.{ext}. Доступны
+                      {filename}, {format}, {bookId}, {fileId}, {year},
+                      {series}, {seriesIndex}, {album}, {narrator}. Без
+                      разделителей папок. Пустое поле сохраняет стандартные
+                      имена.</span
+                    ></label
+                  >
+                  <div class="folder-preview">
+                    <span data-icon="folder"></span
+                    ><code id="folder-example"
+                      >Загрузки / LitRes / Автор / Серия / Название [ID]</code
+                    >
+                  </div>
+                  <div class="settings-pair">
+                    <label
+                      >Параллельные загрузки<select name="concurrency">
+                        <option value="1">1 файл</option>
+                        <option value="2">2 файла</option>
+                        <option value="3">3 файла</option>
+                        <option value="4">4 файла</option>
+                      </select></label
+                    ><label
+                      >Аудиоформат по умолчанию<select name="audioFormat">
+                        <option value="mp3-zip">MP3 в одном ZIP-архиве</option>
+                        <option value="mp3-128">MP3 · 128 кбит/с</option>
+                        <option value="mp3-64">MP3 · 64 кбит/с</option>
+                        <option value="m4b">M4B</option>
+                      </select></label
+                    >
+                  </div>
+                  <fieldset class="format-fieldset">
+                    <legend>Форматы электронных книг</legend>
+                    <div id="settings-text-formats" class="format-checks"></div>
+                    <span class="field-help"
+                      >Будут выбраны доступные форматы из этого списка. Состав
+                      файлов виден перед скачиванием.</span
+                    >
+                  </fieldset>
+                  <label class="checkbox-label"
+                    ><input type="checkbox" name="saveMetadata" />Сохранять
+                    описание книги (book.json)</label
+                  ><label class="checkbox-label"
+                    ><input type="checkbox" name="saveCover" />Сохранять
+                    обложку</label
+                  ><label class="toggle-row"
+                    ><span
+                      ><strong>Распаковывать ZIP после скачивания</strong
+                      ><small
+                        >Исходные архивы остаются на месте. EPUB и FB3 не
+                        распаковываются. Для обработки подключите папку в
+                        разделе «На компьютере» и оставьте страницу dowlit
+                        открытой.</small
+                      ></span
+                    ><input
+                      class="switch"
+                      type="checkbox"
+                      name="extractArchives" /></label
+                  ><a class="text-button" href="local.html"
+                    >Подключить локальную папку
+                    <span data-icon="arrow-right"></span
+                  ></a>
+                </div>
+              </div>
+              <div class="settings-section">
+                <div class="settings-section-title">
+                  <span data-icon="bell"></span>
+                  <div>
+                    <h2>Новые книги</h2>
+                    <p>Узнавайте о пополнениях своей библиотеки.</p>
+                  </div>
+                </div>
+                <div class="settings-fields">
+                  <label class="toggle-row"
+                    ><span
+                      ><strong>Проверять библиотеку автоматически</strong
+                      ><small
+                        >Пока Chrome работает. Пропущенную проверку выполним при
+                        следующем запуске.</small
+                      ></span
+                    ><input
+                      class="switch"
+                      type="checkbox"
+                      name="monitoring" /></label
+                  ><label
+                    >Как часто проверять<select name="intervalHours">
+                      <option value="3">Раз в 3 часа</option>
+                      <option value="6">Раз в 6 часов</option>
+                      <option value="12">Раз в 12 часов</option>
+                      <option value="24">Раз в сутки</option>
+                    </select></label
+                  ><label class="toggle-row"
+                    ><span
+                      ><strong>Уведомлять о новых книгах</strong
+                      ><small
+                        >Предложим выбрать и скачать. Автоматически ничего не
+                        скачивается.</small
+                      ></span
+                    ><input class="switch" type="checkbox" name="notifications"
+                  /></label>
+                  <p class="field-help">
+                    Первое подключение запоминает существующую библиотеку.
+                    Уведомления относятся только к последующим пополнениям.
+                  </p>
+                </div>
+              </div>
+              <div class="settings-save">
+                <button class="button button-primary" type="submit">
+                  <span data-icon="check"></span>Сохранить настройки</button
+                ><span id="settings-save-status" role="status"></span>
+              </div>
+            </form>
+            <div class="settings-section">
+              <div class="settings-section-title">
+                <span data-icon="database"></span>
+                <div>
+                  <h2>Каталог и история</h2>
+                  <p>Записи о книгах хранятся только в этом браузере.</p>
+                </div>
+              </div>
+              <div class="settings-fields">
+                <div class="settings-data-actions">
+                  <button
+                    class="button button-outline"
+                    data-action="check-files"
+                  >
+                    <span data-icon="check-circle"></span>Проверить наличие
+                    файлов</button
+                  ><button class="button button-outline" data-action="export">
+                    <span data-icon="download"></span>Экспорт каталога</button
+                  ><button class="button button-outline" data-action="import">
+                    <span data-icon="upload"></span>Импорт каталога</button
+                  ><input
+                    id="import-file"
+                    type="file"
+                    accept="application/json,.json"
+                    hidden
+                  />
+                </div>
+                <p class="field-help">
+                  В JSON попадут книги и история загрузок всех аккаунтов этого
+                  профиля, включая имена и относительные пути файлов. Не
+                  публикуйте экспорт. После импорта проверьте наличие файлов.
+                  Для переноса закладок и позиций скопируйте книги вместе с
+                  папкой .dowlit.
+                </p>
+              </div>
+            </div>
+            <div class="settings-section account-settings">
+              <div>
+                <h2>Подключение к ЛитРес</h2>
+                <p id="settings-account-label">Библиотека не подключена</p>
+              </div>
+              <button
+                id="disconnect-btn"
+                class="button button-outline"
+                data-action="disconnect"
+              >
+                Отключить библиотеку
+              </button>
+            </div>
+          </section>
+          <div id="global-error" class="global-error" role="alert" hidden>
+            <span data-icon="alert"></span><span id="global-error-text"></span
+            ><button
+              class="icon-button"
+              data-action="dismiss-error"
+              aria-label="Закрыть сообщение"
+            >
+              <span data-icon="x"></span>
+            </button>
+          </div>
+        </main>
+      </div>
+    </div>
+    <div id="selection-bar" class="selection-bar" hidden>
+      <span class="selection-bar-icon" data-icon="check"></span
+      ><strong id="selection-bar-count"></strong
+      ><button class="text-button" data-action="clear-selection">
+        Снять выбор</button
+      ><button class="button button-primary" data-action="preview-selection">
+        Выбрать форматы и скачать<span data-icon="arrow-right"></span>
+      </button>
+    </div>
+    <dialog
+      id="detail-dialog"
+      class="detail-dialog"
+      aria-labelledby="detail-title"
+    >
+      <button
+        class="dialog-close icon-button"
+        data-close="detail-dialog"
+        aria-label="Закрыть"
+      >
+        <span data-icon="x"></span>
+      </button>
+      <div id="detail-content"></div>
+    </dialog>
+    <dialog
+      id="preview-dialog"
+      class="preview-dialog"
+      aria-labelledby="preview-title"
+    >
+      <div id="preview-body">
+        <button
+          class="dialog-close icon-button"
+          data-close="preview-dialog"
+          aria-label="Закрыть"
+        >
+          <span data-icon="x"></span>
+        </button>
+        <div class="eyebrow">ПРОВЕРЬТЕ ПЕРЕД СОХРАНЕНИЕМ</div>
+        <h2 id="preview-title">Ваша будущая коллекция</h2>
+        <div id="preview-scope" class="preview-scope"></div>
+        <div id="preview-format-options" class="preview-format-options"></div>
+        <div
+          id="preview-custom-formats"
+          class="preview-custom-formats"
+          hidden
+        ></div>
+        <p id="preview-mode-help" class="preview-mode-help"></p>
+        <div id="preview-summary" class="preview-summary"></div>
+        <p id="preview-size-note" class="preview-mode-help" hidden></p>
+        <div id="preview-unavailable" class="notice" hidden></div>
+        <div id="preview-files" class="preview-files"></div>
+        <button
+          id="preview-more"
+          class="button button-small button-outline preview-more"
+          data-action="preview-more"
+          hidden
+        >
+          Показать ещё файлы
+        </button>
+        <div
+          id="preview-queue-feedback"
+          class="notice"
+          role="status"
+          hidden
+        ></div>
+      </div>
+      <footer class="preview-actions">
+        <label for="preview-folder"
+          ><span data-icon="folder"></span> Куда сохранить эту загрузку</label
+        >
+        <div class="preview-picker">
+          <select
+            id="preview-folder"
+            aria-describedby="preview-description"
+          ></select>
+          <button
+            type="button"
+            id="preview-new-folder"
+            class="button button-outline"
+          >
+            Выбрать на компьютере…
+          </button>
+        </div>
+        <div class="preview-preference">
+          <label for="preview-default">
+            <input type="checkbox" id="preview-default" />
+            Использовать эту папку по умолчанию
+          </label>
+          <p id="preview-description" role="status"></p>
+        </div>
+        <p id="preview-folder-error" role="alert" hidden></p>
+        <div class="dialog-footer">
+          <button class="button button-outline" data-close="preview-dialog">
+            Назад
+          </button>
+          <button
+            id="preview-permission"
+            type="button"
+            class="button button-primary"
+            aria-describedby="preview-description"
+            hidden
+          >
+            <span data-icon="folder"></span>Разрешить доступ
+          </button>
+          <button
+            id="enqueue-btn"
+            class="button button-primary"
+            data-action="enqueue"
+          >
+            <span data-icon="download"></span>Начать скачивание
+          </button>
+        </div>
+      </footer>
+    </dialog>
+    <dialog
+      id="confirm-dialog"
+      class="confirm-dialog"
+      aria-labelledby="confirm-title"
+    >
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-message"></p>
+      <div class="dialog-footer">
+        <button class="button button-outline" data-close="confirm-dialog">
+          Назад</button
+        ><button id="confirm-action" class="button button-primary">
+          Продолжить
+        </button>
+      </div>
+    </dialog>
+    <div id="toast" class="toast" role="status" hidden>
+      <span data-icon="check-circle"></span><span id="toast-text"></span>
+    </div>
+    <script type="module" src="library.js"></script>
+  </body>
+</html>

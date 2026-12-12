@@ -1,0 +1,80 @@
+name: Create release draft
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # GitHub expression comparisons ignore case. Branch names are case-sensitive.
+      - name: Verify exact branch name
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm run check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            manifest.json
+            docs/CHANGELOG.md
+            dist/dowlit-extension-*.zip
+            dist/dowlit-extension-*.zip.sha256
+            dist/dowlit-source-*.zip
+            dist/dowlit-source-*.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-draft
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+      - name: Verify archives and create an unpublished release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version' manifest.json)
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          tag="v$version"
+          test -s docs/CHANGELOG.md
+          cd dist
+          assets=()
+          for archive in "dowlit-extension-$version.zip" "dowlit-source-$version.zip"; do
+            sha256sum "$archive" | cmp - "$archive.sha256"
+            assets+=("$archive" "$archive.sha256")
+          done
+
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name')
+          if grep -Fxq "$tag" <<< "$releases" || grep -Fxq "$tag" <<< "$tags"; then
+            echo "::error::A draft, release or tag already exists for $tag."
+            exit 1
+          fi
+
+          gh release create "$tag" --draft --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Dowlit $version" \
+            --notes-file ../docs/CHANGELOG.md "${assets[@]}"

@@ -1,0 +1,832 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="theme.js"></script>
+    <title>dowlit — на компьютере</title>
+    <link rel="stylesheet" href="library.css" />
+    <link rel="stylesheet" href="local.css" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="folder-address.css" />
+    <link rel="stylesheet" href="listening.css" />
+    <link rel="stylesheet" href="audio-batch.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Перейти к файлам</a>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Основная навигация">
+        <a
+          class="brand"
+          href="cabinet.html"
+          aria-label="Открыть кабинет"
+          title="Открыть кабинет"
+        >
+          <span class="brand-mark" aria-hidden="true">d<span>↓</span></span>
+          <span class="brand-name">dowlit</span>
+          <span class="version" id="app-version" title="Версия расширения"
+            >1.5.0</span
+          >
+        </a>
+        <nav>
+          <a
+            class="nav-item"
+            href="library.html#library"
+            aria-label="Библиотека ЛитРес"
+            ><span data-icon="library"></span><span>Мой ЛитРес</span></a
+          ><a
+            class="nav-item active"
+            href="local.html"
+            aria-current="page"
+            aria-label="На компьютере"
+            ><span data-icon="folder"></span><span>На компьютере</span></a
+          ><a class="nav-item" href="library.html#new" aria-label="Новые книги"
+            ><span data-icon="sparkles"></span><span>Новое</span></a
+          ><a
+            class="nav-item"
+            href="library.html#favorites"
+            aria-label="Избранное"
+            ><span data-icon="heart"></span><span>Избранное</span></a
+          ><a
+            class="nav-item"
+            href="library.html#downloads"
+            aria-label="Загрузки"
+            ><span data-icon="download"></span><span>Загрузки</span></a
+          >
+          <a
+            class="nav-item"
+            id="player-link"
+            href="player.html"
+            target="_blank"
+            aria-label="Аудиоплеер"
+            ><span data-icon="headphones"></span><span>Аудиоплеер</span></a
+          >
+        </nav>
+        <div class="sidebar-bottom">
+          <a
+            class="nav-item"
+            href="library.html#settings"
+            aria-label="Настройки"
+            ><span data-icon="settings"></span><span>Настройки</span></a
+          >
+          <div class="account-card">
+            <span class="account-avatar" data-icon="shield"></span>
+            <div>
+              <strong>Локальная коллекция</strong
+              ><span>Работает без входа в ЛитРес</span>
+            </div>
+            <span class="status-dot connected"></span>
+          </div>
+        </div>
+      </aside>
+      <div class="workspace">
+        <header class="topbar">
+          <div class="topbar-label">
+            <span>На компьютере</span><span class="topbar-divider">/</span
+            ><span class="topbar-muted">Ваша личная коллекция</span>
+          </div>
+          <label class="theme-switch" title="Тема оформления"></label>
+        </header>
+        <div
+          class="destination-bar"
+          role="region"
+          aria-label="Локальные библиотеки"
+        >
+          <span class="destination-icon" data-icon="folder"></span>
+          <div class="destination-info">
+            <strong id="folder-indicator">Папка не выбрана</strong
+            ><span
+              >Файлы выбранной папки · место загрузки можно сменить в
+              ЛитРес</span
+            >
+          </div>
+          <button
+            id="choose-destination"
+            class="button button-primary button-small"
+            data-action="choose-folder"
+          >
+            <span data-icon="folder"></span
+            ><span id="folder-button-label">Выбрать папку</span>
+          </button>
+          <div
+            id="destination-tabs"
+            class="destination-tabs"
+            role="group"
+            aria-label="Локальные папки"
+          ></div>
+        </div>
+        <main id="main" tabindex="-1">
+          <section id="local-welcome" class="local-welcome">
+            <div class="local-art" aria-hidden="true">
+              <div class="local-art-folder"></div>
+              <div class="local-art-page">
+                <span>КНИГИ<br />ДОМА.</span><i>✳</i>
+              </div>
+              <div class="local-art-tag">EPUB · MP3 · FB2 · M4B</div>
+            </div>
+            <div class="eyebrow">ВЫ СОБРАЛИ. МЫ ПОМОЖЕМ УСТРОИТЬ.</div>
+            <h1>Своя библиотека.<br /><em>Свои правила.</em></h1>
+            <p>
+              Переименуйте файлы, поправьте названия и обложки, разложите
+              аудиокниги из архивов. Всё происходит на вашем компьютере.
+            </p>
+            <button class="button button-primary" data-action="choose-folder">
+              <span data-icon="folder"></span>Выбрать папку с книгами</button
+            ><span class="local-welcome-note"
+              ><span data-icon="shield"></span>Вы даёте доступ только к
+              выбранной папке. Вход в ЛитРес не нужен.</span
+            >
+            <div
+              id="permission-message"
+              class="notice"
+              role="status"
+              hidden
+            ></div>
+            <div class="local-capabilities">
+              <span><span data-icon="tag"></span>Теги MP3 и M4B</span
+              ><span><span data-icon="book"></span>Сведения EPUB и FB2</span
+              ><span><span data-icon="archive"></span>Распаковка ZIP</span>
+            </div>
+          </section>
+          <section id="local-content" hidden>
+            <div class="page-heading">
+              <div>
+                <div class="eyebrow">КНИГИ ЖИВУТ ЗДЕСЬ</div>
+                <h1>На компьютере <span id="local-count">0</span></h1>
+                <p id="local-subtitle">
+                  Ваша папка, ваши файлы. Можно навести порядок.
+                </p>
+              </div>
+              <button class="button button-outline" data-action="scan">
+                <span data-icon="refresh"></span>Обновить файлы
+              </button>
+            </div>
+            <details id="portable" class="portable-settings">
+              <summary>
+                Переносимая библиотека <small id="portable-mode"></small>
+              </summary>
+              <label
+                ><input type="checkbox" id="portable-enabled" />Сохранять
+                каталог, позиции и закладки в папке</label
+              >
+              <label
+                ><input type="checkbox" id="portable-history" />Переносить и
+                историю чтения и прослушивания</label
+              >
+              <p>
+                Для переноса скопируйте книги вместе со скрытой папкой
+                <code>.dowlit</code>. На другом компьютере включите те же опции.
+                Люди с доступом к папке смогут прочитать сохранённые данные.
+                Отключение переноса не удаляет старые файлы.
+              </p>
+              <p id="portable-error" role="status" hidden></p>
+            </details>
+            <div class="local-stats">
+              <div class="stat-card">
+                <span class="stat-icon" data-icon="folder"></span>
+                <div>
+                  <span>Всего файлов</span><strong id="stat-files">0</strong>
+                </div>
+                <span id="stat-size" class="stat-decoration">0 Б</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-icon" data-icon="headphones"></span>
+                <div><span>Аудио</span><strong id="stat-audio">0</strong></div>
+              </div>
+              <div class="stat-card">
+                <span class="stat-icon green" data-icon="book"></span>
+                <div>
+                  <span>Электронные книги</span
+                  ><strong id="stat-text">0</strong>
+                </div>
+              </div>
+              <div class="stat-card">
+                <span class="stat-icon" data-icon="archive"></span>
+                <div>
+                  <span>ZIP-архивы</span><strong id="stat-archives">0</strong>
+                </div>
+              </div>
+            </div>
+            <div class="catalog-toolbar">
+              <div class="kind-tabs" role="group" aria-label="Тип файлов">
+                <button data-kind="all" class="active">Все файлы</button
+                ><button data-kind="audio">Аудио</button
+                ><button data-kind="text">Книги</button
+                ><button data-kind="archive">Архивы</button
+                ><button data-kind="other">Другие</button>
+              </div>
+              <label class="search-field"
+                ><span data-icon="search"></span
+                ><input
+                  id="local-search"
+                  type="search"
+                  placeholder="Название, автор, чтец, тег или путь"
+                  aria-label="Поиск локальных файлов"
+                /><kbd>⌘ K</kbd></label
+              >
+            </div>
+            <div class="local-filter-bar">
+              <div>
+                <label class="checkbox-label"
+                  ><input id="select-all-local" type="checkbox" />Выбрать
+                  показанные</label
+                ><span id="local-selected-count" class="muted"></span>
+              </div>
+              <div>
+                <label class="local-format-label"
+                  >Формат<select id="local-format">
+                    <option value="">Все</option>
+                  </select></label
+                ><label class="local-format-label"
+                  >Порядок<select id="local-sort">
+                    <option value="path">По папке и имени</option>
+                    <option value="name">По имени</option>
+                    <option value="size">Сначала большие</option>
+                    <option value="modified">Недавно изменённые</option>
+                  </select></label
+                >
+                <div class="view-switch">
+                  <button
+                    class="icon-button active"
+                    data-view="list"
+                    aria-label="Таблица"
+                    aria-pressed="true"
+                  >
+                    <span data-icon="list"></span></button
+                  ><button
+                    class="icon-button"
+                    data-view="grid"
+                    aria-label="Плитка"
+                    aria-pressed="false"
+                  >
+                    <span data-icon="grid"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="local-action-bar">
+              <span id="local-visible-count">0 файлов</span>
+              <div>
+                <button
+                  id="audio-batch"
+                  class="button button-primary button-small"
+                  data-action="audio-batch"
+                  disabled
+                >
+                  <span data-icon="headphones"></span>Имена и теги</button
+                ><button
+                  class="button button-outline button-small"
+                  data-action="read-tags"
+                  title="Прочитать теги выбранных файлов, а если ничего не выбрано — всего каталога"
+                >
+                  <span data-icon="refresh"></span>Прочитать теги</button
+                ><button
+                  class="button button-outline button-small"
+                  data-action="edit-selected"
+                  disabled
+                >
+                  <span data-icon="tag"></span>Метаданные</button
+                ><button
+                  class="button button-outline button-small"
+                  data-action="rename-selected"
+                  disabled
+                >
+                  <span data-icon="edit"></span>Переименовать</button
+                ><button
+                  class="button button-outline button-small"
+                  data-action="extract-selected"
+                  disabled
+                >
+                  <span data-icon="archive"></span>Распаковать ZIP
+                </button>
+              </div>
+            </div>
+            <div id="local-files" class="local-files" aria-live="polite"></div>
+            <div id="local-empty" class="empty-state" hidden>
+              <span class="empty-icon" data-icon="folder"></span>
+              <h2>Пока ни одного файла</h2>
+              <p>Выберите другую папку или измените фильтры.</p>
+              <button class="button button-outline" data-action="clear-filters">
+                Сбросить поиск и фильтры
+              </button>
+            </div>
+            <footer class="catalog-footer">
+              <span id="local-footer-count"></span
+              ><span
+                ><span data-icon="shield"></span>Оригиналы перед изменением
+                сохраняются в .dowlit-backups</span
+              >
+            </footer>
+          </section>
+          <section
+            id="operation-panel"
+            class="operation-panel"
+            role="status"
+            hidden
+          >
+            <span class="spinner"></span>
+            <div>
+              <strong id="operation-title"></strong
+              ><span id="operation-detail"></span>
+              <div class="job-progress">
+                <span id="operation-progress"></span>
+              </div>
+            </div>
+            <button
+              class="button button-small button-outline"
+              data-action="stop-operation"
+            >
+              Остановить
+            </button>
+          </section>
+          <div id="local-error" class="global-error" role="alert" hidden>
+            <span data-icon="alert"></span><span id="local-error-text"></span
+            ><button
+              class="icon-button"
+              data-action="dismiss-error"
+              aria-label="Закрыть сообщение"
+            >
+              <span data-icon="x"></span>
+            </button>
+          </div>
+        </main>
+      </div>
+    </div>
+    <dialog id="audio-batch-dialog" aria-labelledby="ab-heading">
+      <header class="ab-head">
+        <span class="ab-symbol" data-icon="headphones"></span>
+        <div>
+          <h2 id="ab-heading">Имена и теги</h2>
+          <p id="ab-scope"></p>
+        </div>
+        <nav id="ab-jump" aria-label="Разделы редактора" hidden>
+          <button type="button" data-jump="names">Имена</button>
+          <button type="button" data-jump="numbers">Номера</button>
+          <button type="button" data-jump="tags">Теги</button>
+          <button type="button" data-jump="tools">Разбор</button>
+          <button type="button" data-jump="view">Список</button>
+        </nav>
+        <button
+          id="ab-close"
+          aria-label="Закрыть без изменений"
+          title="Закрыть"
+          data-icon="x"
+        ></button>
+      </header>
+      <div id="ab-loading" role="status"></div>
+      <div class="ab-work" hidden>
+        <form id="ab-form" autocomplete="off">
+          <section>
+            <div class="ab-line">
+              <label for="ab-preset" class="ab-h">Шаблон</label>
+              <button type="button" class="ab-link" id="ab-save">
+                Сохранить свой
+              </button>
+              <button type="button" class="ab-link" id="ab-delete" hidden>
+                Удалить
+              </button>
+            </div>
+            <select id="ab-preset" aria-label="Шаблон обработки"></select>
+            <div id="ab-savebox" hidden>
+              <div class="ab-line">
+                <input
+                  id="ab-preset-name"
+                  placeholder="Название шаблона"
+                  maxlength="60"
+                  aria-label="Название шаблона"
+                />
+                <button type="button" class="ab-small" id="ab-store">
+                  Сохранить
+                </button>
+              </div>
+              <small
+                >Сохраняются правила и значения полей в этом профиле, без
+                обложки и индивидуальных правок.</small
+              >
+            </div>
+          </section>
+          <section>
+            <label class="ab-line ab-h"
+              ><input type="checkbox" checked id="ab-rename" /> Переименовать
+              файлы</label
+            >
+            <div id="ab-filename">
+              <input
+                type="text"
+                id="ab-mask"
+                spellcheck="false"
+                aria-label="Маска имени"
+                maxlength="750"
+                value="{n} — {chapter}.{ext}"
+              />
+              <div class="ab-tokens" id="ab-tokens"></div>
+              <details class="ab-help">
+                <summary>Все поля и примеры масок</summary>
+                <div id="ab-more-tokens" class="ab-tokens"></div>
+                <small
+                  >Нажмите поле для вставки в активную маску. {n} — новый номер,
+                  {n:03} — три цифры. {chapter} — название без начального
+                  номера. {title} — итоговый заголовок. {filename} — старое имя
+                  без расширения.</small
+                >
+                <small
+                  >Без «/» файлы остаются на месте. Маска с «/» создаёт путь от
+                  корня библиотеки. Расширение сохраняется автоматически.</small
+                >
+                <div id="ab-examples"></div>
+              </details>
+            </div>
+          </section>
+          <section>
+            <h3 class="ab-h">Автонумерация</h3>
+            <div class="ab-grid three">
+              <label
+                >Начало<input
+                  type="number"
+                  id="ab-start"
+                  value="1"
+                  min="0"
+                  max="65535"
+              /></label>
+              <label
+                >Шаг<input
+                  type="number"
+                  id="ab-step"
+                  value="1"
+                  min="1"
+                  max="65535"
+              /></label>
+              <label
+                >Формат<select id="ab-digits">
+                  <option value="1">1</option>
+                  <option value="2" selected>01</option>
+                  <option value="3">001</option>
+                  <option value="4">0001</option>
+                  <option value="5">00001</option>
+                  <option value="6">000001</option>
+                </select></label
+              >
+            </div>
+            <label class="ab-line"
+              ><input type="checkbox" id="ab-reset" /> Заново в каждой
+              папке</label
+            >
+            <label class="ab-line"
+              >Тег «Дорожка»<select id="ab-track">
+                <option value="keep">Не менять</option>
+                <option value="number" selected>Номер</option>
+                <option value="total">Номер / всего</option>
+                <option value="clear">Очистить</option>
+              </select></label
+            >
+          </section>
+          <section>
+            <div class="ab-line">
+              <h3 class="ab-h">Теги дорожек</h3>
+              <button type="button" id="ab-keep" class="ab-link">
+                Не менять теги
+              </button>
+            </div>
+            <small
+              >Пустой ввод оставит тег как есть. Можно вводить маски. Для
+              очистки нажмите «−».</small
+            >
+            <div id="ab-fields" class="ab-grid"></div>
+            <button
+              type="button"
+              class="ab-link"
+              hidden
+              id="ab-credit"
+              title="Заполнить пустые теги чтеца данными из карточки каждой книги"
+            ></button>
+            <details class="ab-extra">
+              <summary>Серия, диск, жанр и другие теги</summary>
+              <div id="ab-extra-fields" class="ab-grid"></div>
+            </details>
+            <label class="ab-line"
+              ><input id="ab-empty" type="checkbox" /> Только пустые теги</label
+            >
+            <div class="ab-art">
+              <div class="ab-art-frame">
+                <span data-icon="image"></span
+                ><img alt="Обложка" id="ab-image" hidden />
+              </div>
+              <div>
+                <strong id="ab-cover-label">Обложка</strong>
+                <input
+                  id="ab-image-file"
+                  type="file"
+                  accept="image/jpeg,image/png"
+                  hidden
+                />
+                <div class="ab-line">
+                  <button type="button" class="ab-link" id="ab-choose-cover">
+                    Заменить
+                  </button>
+                  <button type="button" class="ab-link" id="ab-remove-cover">
+                    Удалить
+                  </button>
+                  <button
+                    type="button"
+                    class="ab-link"
+                    id="ab-reset-cover"
+                    hidden
+                  >
+                    Отменить
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+          <section>
+            <details id="ab-tools">
+              <summary>Очистка и разбор имён</summary>
+              <label
+                >Источник для {chapter}<select id="ab-chapter-from">
+                  <option value="auto">Заголовок или имя файла</option>
+                  <option value="filename">Только имя файла</option>
+                </select></label
+              >
+              <div class="ab-grid">
+                <label
+                  >Найти в {chapter}<input
+                    id="ab-find"
+                    maxlength="120" /></label
+                ><label
+                  >Заменить на<input id="ab-replace" maxlength="120"
+                /></label>
+              </div>
+              <label
+                >Из имени в теги<input
+                  id="ab-parse"
+                  placeholder="{track} - {title}"
+                  maxlength="400"
+              /></label>
+              <small
+                >Введите структуру имени без расширения. Например, «01 -
+                Встреча» даёт номер и заголовок по маске {track} - {title}. Поле
+                {skip} пропускает часть. Автонумерация и введённые вручную теги
+                имеют приоритет.</small
+              >
+            </details>
+          </section>
+        </form>
+        <div class="ab-view">
+          <div class="ab-toolbar">
+            <h3 class="ab-h" id="ab-preview-title">Предпросмотр</h3>
+            <label
+              >Порядок<select id="ab-order">
+                <option value="name">По имени</option>
+                <option value="source">Исходный</option>
+                <option value="track">По диску и номеру</option>
+                <option value="title">По заголовку</option>
+                <option value="date">По дате</option>
+                <option value="manual" disabled>Вручную</option>
+              </select></label
+            >
+            <button
+              id="ab-reverse"
+              class="ab-small"
+              title="Развернуть порядок"
+              aria-label="Развернуть порядок"
+            >
+              ⇅
+            </button>
+          </div>
+          <div id="ab-note" hidden></div>
+          <div id="ab-summary" role="status"></div>
+          <div id="ab-list" aria-label="Изменения дорожек" tabindex="0"></div>
+        </div>
+      </div>
+      <div id="ab-alert" role="alert" hidden></div>
+      <footer class="ab-foot" hidden>
+        <div><strong id="ab-count"></strong><small id="ab-backup"></small></div>
+        <button id="ab-back" class="ab-small" hidden>Назад</button>
+        <button id="ab-review" class="ab-main" disabled>
+          Проверить изменения →
+        </button>
+        <button id="ab-apply" class="ab-main" hidden>Применить</button>
+      </footer>
+    </dialog>
+    <dialog
+      id="metadata-dialog"
+      class="metadata-dialog"
+      aria-labelledby="metadata-title"
+    >
+      <button
+        class="dialog-close icon-button"
+        data-close="metadata-dialog"
+        aria-label="Закрыть"
+      >
+        <span data-icon="x"></span>
+      </button>
+      <div class="eyebrow">ДЕТАЛИ ДЕЛАЮТ КОЛЛЕКЦИЮ</div>
+      <h2 id="metadata-title">Сведения о книге</h2>
+      <p id="metadata-description" class="dialog-description"></p>
+      <div id="metadata-loading"></div>
+      <div id="metadata-edit" hidden>
+        <div id="metadata-warnings" class="notice" hidden></div>
+        <div class="metadata-layout">
+          <div><div id="metadata-fields" class="metadata-fields"></div></div>
+          <aside class="cover-editor">
+            <span class="editor-section-label">ОБЛОЖКА</span>
+            <div id="metadata-cover" class="metadata-cover">
+              <span data-icon="book"></span><span>Без обложки</span>
+            </div>
+            <p id="cover-description">Текущая обложка</p>
+            <button
+              class="button button-outline button-small"
+              data-action="choose-cover"
+            >
+              <span data-icon="image"></span>Выбрать JPG / PNG</button
+            ><button class="text-button" data-action="remove-cover">
+              Удалить обложку</button
+            ><button
+              class="text-button"
+              data-action="reset-cover"
+              hidden
+              id="reset-cover"
+            >
+              Оставить исходную</button
+            ><input
+              id="cover-file"
+              type="file"
+              accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+              hidden
+            /><small>Изображение сохраняется внутри файла книги.</small>
+          </aside>
+        </div>
+        <div class="metadata-note">
+          <span data-icon="shield"></span
+          ><span
+            >Перед записью каждого файла создаётся резервная копия. Аудио и
+            содержимое книги сохраняются.</span
+          >
+        </div>
+        <div class="dialog-footer">
+          <button class="button button-outline" data-close="metadata-dialog">
+            Назад</button
+          ><button class="button button-primary" data-action="preview-metadata">
+            <span data-icon="arrow-right"></span>Проверить изменения
+          </button>
+        </div>
+      </div>
+      <div id="metadata-preview" hidden>
+        <div class="notice">
+          Изменятся только перечисленные поля. Пустое новое значение удаляет
+          значение поля.
+        </div>
+        <div id="metadata-preview-list" class="changes-list"></div>
+        <div class="dialog-footer">
+          <button class="button button-outline" data-action="back-metadata">
+            К редактированию</button
+          ><button
+            id="apply-metadata"
+            class="button button-primary"
+            data-action="apply-metadata"
+          >
+            <span data-icon="check"></span>Сохранить с резервной копией
+          </button>
+        </div>
+      </div>
+    </dialog>
+    <dialog
+      id="rename-dialog"
+      class="rename-dialog"
+      aria-labelledby="rename-title"
+    >
+      <button
+        class="dialog-close icon-button"
+        data-close="rename-dialog"
+        aria-label="Закрыть"
+      >
+        <span data-icon="x"></span>
+      </button>
+      <div class="eyebrow">ПОНЯТНЫЕ ИМЕНА. КРАСИВЫЙ ПОРЯДОК.</div>
+      <h2 id="rename-title">Переименовать файлы</h2>
+      <p id="rename-description" class="dialog-description"></p>
+      <label class="rename-template-label"
+        >Шаблон имени или пути<input
+          id="rename-template"
+          type="text"
+          value="{author} — {title}.{ext}"
+          spellcheck="false"
+      /></label>
+      <div class="template-presets">
+        <button data-template="{author} — {title}.{ext}">
+          Автор — название</button
+        ><button data-template="{track:03} — {title}.{ext}">
+          Номер — название</button
+        ><button data-template="{author}/{album}/{track:03} — {title}.{ext}">
+          Папки по автору и альбому</button
+        ><button data-template="{filename}.{ext}">Исходное имя</button>
+      </div>
+      <details class="template-help">
+        <summary>Какие поля можно использовать</summary>
+        <p>
+          <code>{title}</code> название ·
+          <code>{author}</code> автор/исполнитель · <code>{album}</code> альбом
+          · <code>{series}</code> серия · <code>{seriesIndex}</code> номер в
+          серии · <code>{track:03}</code> номер из трёх цифр ·
+          <code>{year}</code> год · <code>{narrator}</code> чтец ·
+          <code>{composer}</code> композитор · <code>{filename}</code> исходное
+          имя без расширения · <code>{ext}</code> расширение ·
+          <code>{format}</code> формат · <code>{bookId}</code> ID книги.
+        </p>
+        <p>
+          Без «/» файл остаётся в своей папке. С «/» путь начинается от
+          выбранной корневой папки. Расширение сохраняется; совпадающие имена
+          блокируются.
+        </p>
+      </details>
+      <div class="rename-preview-toolbar">
+        <button
+          class="button button-outline button-small"
+          data-action="preview-renames"
+        >
+          <span data-icon="refresh"></span>Построить предпросмотр</button
+        ><span id="rename-summary" class="muted"></span>
+      </div>
+      <div id="rename-plan" class="changes-list"></div>
+      <div class="metadata-note">
+        <span data-icon="shield"></span
+        ><span
+          >Проверим конфликты до начала. Исходные файлы сохранятся в
+          .dowlit-backups.</span
+        >
+      </div>
+      <div class="dialog-footer">
+        <button class="button button-outline" data-close="rename-dialog">
+          Назад</button
+        ><button
+          id="apply-renames"
+          class="button button-primary"
+          data-action="apply-renames"
+          disabled
+        >
+          <span data-icon="check"></span>Применить переименование
+        </button>
+      </div>
+    </dialog>
+    <dialog
+      id="archive-dialog"
+      class="archive-dialog"
+      aria-labelledby="archive-title"
+    >
+      <button
+        class="dialog-close icon-button"
+        data-close="archive-dialog"
+        aria-label="Закрыть"
+      >
+        <span data-icon="x"></span>
+      </button>
+      <div class="eyebrow">ОСВОБОДИТЕ КНИГИ ИЗ АРХИВА</div>
+      <h2 id="archive-title">Распаковать ZIP</h2>
+      <p id="archive-description" class="dialog-description"></p>
+      <div class="notice archive-retain">
+        <span data-icon="shield"></span>Исходные ZIP остаются на месте.
+        Существующие файлы не перезаписываются. EPUB и FB3 автоматически не
+        распаковываются.
+      </div>
+      <div id="archive-plan" class="archive-plan"></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" data-close="archive-dialog">
+          Назад</button
+        ><button
+          id="apply-extract"
+          class="button button-primary"
+          data-action="apply-extract"
+          disabled
+        >
+          <span data-icon="archive"></span>Распаковать в выбранные папки
+        </button>
+      </div>
+    </dialog>
+    <dialog
+      id="result-dialog"
+      class="result-dialog"
+      aria-labelledby="result-title"
+    >
+      <button
+        class="dialog-close icon-button"
+        data-close="result-dialog"
+        aria-label="Закрыть"
+      >
+        <span data-icon="x"></span></button
+      ><span class="result-icon" data-icon="check-circle"></span>
+      <h2 id="result-title">Готово</h2>
+      <p id="result-description" class="dialog-description"></p>
+      <div id="result-list" class="result-list"></div>
+      <div class="dialog-footer">
+        <button class="button button-primary" data-close="result-dialog">
+          Вернуться к файлам
+        </button>
+      </div>
+    </dialog>
+    <div id="local-toast" class="toast" role="status" hidden>
+      <span data-icon="check-circle"></span><span id="local-toast-text"></span>
+    </div>
+    <script type="module" src="local.js"></script>
+  </body>
+</html>

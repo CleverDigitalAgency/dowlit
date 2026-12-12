@@ -1,0 +1,99 @@
+#folder-address {
+  display: flex;
+  align-items: baseline;
+  gap: 3px 11px;
+  flex-wrap: wrap;
+  color: var(--ink);
+}
+#folder-address-path {
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  max-height: 5.2em;
+  overflow: auto;
+  align-self: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--white);
+  user-select: text;
+}
+#folder-address-source {
+  font-size: 10px;
+}
+#folder-address button {
+  border: none;
+  padding: 4px 0;
+  background: none;
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-size: 11px;
+}
+#folder-address-dialog {
+  width: 520px;
+  overflow-wrap: anywhere;
+}
+#folder-address-dialog h2 {
+  font-size: 21px;
+  margin: 0;
+}
+#folder-address-dialog p {
+  margin: 10px 0 18px;
+  font-size: 13px;
+}
+#folder-address-name {
+  font-weight: 600;
+}
+#folder-address-input {
+  width: 100%;
+  display: block;
+  margin-top: 6px;
+  background: var(--white);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  border-radius: 7px;
+  padding: 9px 12px;
+}
+#folder-address-error {
+  color: var(--danger);
+}
+#folder-address-error:empty {
+  display: none;
+}
+.address-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#folder-address-remove {
+  margin-right: auto;
+}
+.folder-tab-pair {
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+}
+.folder-tab-pair .destination-tab {
+  border-radius: 7px 0 0 7px;
+}
+.unlink-folder {
+  color: var(--ink);
+  font-size: 17px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-left: none;
+  border-radius: 0 7px 7px 0;
+  width: 27px;
+  padding: 0;
+}
+.unlink-folder:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--white);
+}
+.folder-tab-pair button:focus-visible {
+  outline-offset: -3px;
+}

@@ -1,0 +1,674 @@
+/* A two-pane editor, with the confirmation actions outside both scroll areas. */
+#local-content #audio-batch {
+  white-space: nowrap;
+}
+.local-busy #audio-batch {
+  pointer-events: none;
+  opacity: 0.55;
+}
+#audio-batch-dialog {
+  --ab-accent: #28563f;
+  --ab-text: #fffcf4;
+  --ab-detail: #655e50;
+  --ab-fill: #e9eee5;
+  --ab-shadow: 0 16px 85px #171a1366;
+  padding: 0;
+  color: var(--ink);
+  background: var(--white);
+  box-shadow: var(--ab-shadow);
+  width: min(1140px, calc(100vw - 50px));
+  max-width: 100vw;
+  height: min(840px, calc(100dvh - 42px));
+  max-height: 100dvh;
+  font:
+    13px/1.45 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  overflow: hidden;
+}
+:root[data-theme="dark"] #audio-batch-dialog {
+  --ab-accent: #efc889;
+  --ab-text: #25271c;
+  --ab-detail: #cfc5b1;
+  --ab-fill: #39382c;
+}
+#audio-batch-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+#audio-batch-dialog [hidden] {
+  display: none !important;
+}
+#audio-batch-dialog :is(button, input, select, summary) {
+  font: inherit;
+  color: inherit;
+}
+#audio-batch-dialog button {
+  background: none;
+  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  padding: 0;
+  white-space: nowrap;
+}
+#audio-batch-dialog :disabled {
+  opacity: 0.53;
+  cursor: default;
+}
+#audio-batch-dialog :is(input, select, button, summary):focus-visible {
+  outline: 2px solid var(--ab-accent);
+  outline-offset: 2px;
+}
+#audio-batch-dialog :is(input:not([type="checkbox"]), select) {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--white);
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--ink);
+  height: 36px;
+  margin-top: 4px;
+}
+#audio-batch-dialog select {
+  cursor: pointer;
+  appearance: auto;
+}
+#audio-batch-dialog :is(input, select):hover:not(:disabled) {
+  border-color: var(--ab-accent);
+}
+#audio-batch-dialog input::placeholder {
+  color: var(--ab-detail);
+  opacity: 0.8;
+}
+#audio-batch-dialog input[type="checkbox"] {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ab-accent);
+  border-radius: 4px;
+  cursor: pointer;
+}
+#audio-batch-dialog :is(p, h2, h3) {
+  margin: 0;
+}
+#audio-batch-dialog .ab-head,
+.ab-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 23px;
+  flex: none;
+}
+.ab-head {
+  border-bottom: 1px solid var(--border);
+}
+.ab-head > div,
+.ab-foot > div {
+  min-width: 0;
+  flex: 1;
+}
+#audio-batch-dialog h2 {
+  font:
+    normal 25px/1.17 Georgia,
+    serif;
+  letter-spacing: -0.5px;
+}
+#ab-scope {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--ab-detail);
+  padding-top: 3px;
+}
+#ab-close,
+.ab-symbol {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  flex: none;
+}
+.ab-symbol {
+  background: var(--ab-fill);
+  color: var(--ab-accent);
+}
+.ab-symbol svg {
+  width: 22px;
+  height: 22px;
+}
+#ab-close svg {
+  width: 19px;
+  height: 19px;
+}
+#audio-batch-dialog #ab-close:hover {
+  background: var(--soft);
+}
+.ab-work {
+  min-height: 0;
+  flex: 1;
+  display: grid;
+  grid-template-columns: clamp(348px, 35%, 400px) minmax(0, 1fr);
+}
+#ab-form,
+#ab-list {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+#ab-form {
+  background: var(--paper);
+  border-right: 1px solid var(--border);
+  padding: 0 20px 12px;
+}
+#ab-form > section {
+  padding: 15px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#ab-form > section + section {
+  border-top: 1px solid var(--border);
+}
+.ab-line,
+.ab-toolbar,
+.ab-edit-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#ab-form .ab-line select,
+.ab-toolbar label select {
+  flex: 1;
+  margin: 0 0 0 6px;
+  width: auto;
+}
+#ab-form label,
+.ab-toolbar label {
+  color: var(--ab-detail);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+#ab-form .ab-h,
+.ab-view .ab-h {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.1px;
+}
+.ab-line .ab-h,
+.ab-toolbar h3 {
+  flex: 1;
+}
+.ab-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.ab-grid.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#audio-batch-dialog :is(#ab-mask, #ab-parse) {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  letter-spacing: -0.25px;
+}
+#audio-batch-dialog :is(#ab-preset, #ab-mask) {
+  margin-top: 0;
+}
+#ab-form .ab-input {
+  position: relative;
+}
+#ab-form .ab-input input {
+  padding-right: 28px;
+}
+#ab-form .ab-input input:disabled {
+  opacity: 1;
+  color: var(--danger);
+  background: var(--soft);
+}
+#ab-form .ab-clear {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 27px;
+  font-size: 17px;
+  color: var(--ab-detail);
+  border-radius: 6px;
+}
+#ab-form .ab-clear:hover {
+  color: var(--danger);
+  background: var(--soft);
+}
+.ab-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-block: 9px;
+}
+#audio-batch-dialog .ab-token {
+  border-radius: 5px;
+  background: var(--ab-fill);
+  padding: 4px 7px;
+  font:
+    11px/1.45 ui-monospace,
+    monospace;
+  color: var(--ab-accent);
+}
+#audio-batch-dialog :is(.ab-link, summary) {
+  color: var(--ab-accent);
+  font-weight: 600;
+  font-size: 12px;
+  cursor: pointer;
+}
+#audio-batch-dialog :is(.ab-link, .ab-example, #ab-form summary):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#ab-examples .ab-example {
+  font:
+    11px/1.45 ui-monospace,
+    monospace;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--ab-accent);
+  margin-top: 8px;
+}
+#ab-tools > *,
+.ab-extra .ab-grid {
+  margin-top: 9px;
+}
+#ab-tools summary {
+  margin: 0;
+}
+#ab-tools > label {
+  display: block;
+}
+#audio-batch-dialog small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--ab-detail);
+  font-weight: 400;
+}
+.ab-help small + small {
+  margin-top: 7px;
+}
+.ab-art {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ab-art-frame {
+  position: relative;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.ab-art-frame img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ab-art-frame svg {
+  width: 18px;
+  height: 18px;
+  color: var(--ab-detail);
+}
+.ab-view {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+}
+.ab-toolbar {
+  padding: 13px 22px 10px;
+  flex-wrap: wrap;
+}
+.ab-toolbar label {
+  display: flex;
+  align-items: center;
+}
+#ab-summary {
+  display: flex;
+  flex-wrap: wrap;
+  color: var(--ab-detail);
+  gap: 5px 14px;
+  border-bottom: 1px solid var(--border);
+  padding: 0 22px 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#ab-summary .ab-link {
+  margin-left: auto;
+}
+#ab-summary:has(.ab-link) .ab-link:first-of-type {
+  color: var(--danger);
+}
+#ab-list {
+  flex: 1;
+  padding: 0 22px 15px;
+}
+.ab-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 13px;
+  align-items: start;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border);
+}
+.ab-row.ab-drop {
+  box-shadow: inset 0 2px var(--ab-accent);
+}
+.ab-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ab-index {
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  font-size: 13px;
+  text-align: center;
+  min-width: 35px;
+  padding: 8px 5px;
+  border-radius: 8px;
+  background: var(--ab-fill);
+  color: var(--ab-accent);
+}
+.ab-index[draggable="true"] {
+  cursor: grab;
+}
+.ab-old {
+  color: var(--ab-detail);
+  font-size: 12px;
+  margin-bottom: 3px;
+}
+.ab-target {
+  font-weight: 620;
+  font-size: 14px;
+}
+.ab-diff {
+  margin-top: 5px;
+}
+#audio-batch-dialog .ab-diff summary {
+  font-weight: 450;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ab-diff summary:before {
+  content: "▸  ";
+}
+.ab-diff[open] summary:before {
+  content: "▾  ";
+}
+.ab-change {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto 1.2fr;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+  color: var(--ab-detail);
+  padding-top: 5px;
+  white-space: pre-line;
+}
+.ab-change b {
+  color: var(--ab-accent);
+  font-weight: 600;
+}
+.ab-change del {
+  text-decoration-color: var(--border);
+}
+.ab-row-actions {
+  display: grid;
+  grid-template-columns: repeat(4, 28px);
+  align-self: center;
+}
+#audio-batch-dialog .ab-row-actions button {
+  height: 31px;
+  font-size: 17px;
+  color: var(--ab-detail);
+  border-radius: 7px;
+}
+#audio-batch-dialog .ab-row-actions button:not(:disabled):hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+.ab-conflict .ab-index {
+  background: var(--danger);
+  color: white;
+}
+.ab-error,
+#ab-alert,
+.ab-conflict .ab-target {
+  color: var(--danger);
+}
+#ab-note,
+#ab-alert {
+  padding: 9px 13px;
+  background: var(--soft);
+  border-radius: 7px;
+  margin: 0 22px 12px;
+  font-size: 12px;
+}
+#ab-alert {
+  margin: 6px 16px;
+  overflow-wrap: anywhere;
+}
+#ab-loading {
+  margin: auto;
+  font-size: 16px;
+}
+.ab-foot {
+  background: var(--white);
+  border-top: 1px solid var(--border);
+}
+.ab-foot small {
+  margin-top: 2px;
+}
+#audio-batch-dialog :is(.ab-small, .ab-main) {
+  display: inline-flex;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--white);
+}
+#audio-batch-dialog .ab-small:hover {
+  background: var(--soft);
+}
+#audio-batch-dialog :is(.ab-main, .ab-token:hover) {
+  background: var(--ab-accent);
+  color: var(--ab-text);
+  border-color: transparent;
+}
+#audio-batch-dialog .ab-main {
+  padding: 12px 18px;
+}
+#audio-batch-dialog .ab-main:hover:not(:disabled) {
+  filter: brightness(1.13);
+}
+#audio-batch-dialog.ab-reviewing :is(#ab-form, .ab-toolbar label, #ab-reverse) {
+  display: none;
+}
+.ab-reviewing .ab-work {
+  grid-template-columns: minmax(0, 1fr);
+}
+.ab-reviewing .ab-row {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+@media (max-width: 970px) {
+  #audio-batch-dialog {
+    width: calc(100vw - 18px);
+    height: calc(100dvh - 18px);
+  }
+  .ab-work {
+    grid-template-columns: 322px minmax(0, 1fr);
+  }
+  #ab-form {
+    padding-inline: 14px;
+  }
+  .ab-row {
+    gap: 8px;
+  }
+  .ab-row-actions {
+    grid-template-columns: repeat(2, 27px);
+  }
+  #ab-list,
+  #ab-summary,
+  .ab-toolbar {
+    padding-inline: 13px;
+  }
+  .ab-toolbar h3 {
+    flex-basis: 100%;
+  }
+}
+@media (max-height: 590px), (max-width: 740px) {
+  #audio-batch-dialog {
+    height: 100dvh;
+    max-height: 100dvh;
+    width: 100vw;
+    max-width: 100vw;
+    border-radius: 0;
+  }
+  #audio-batch-dialog .ab-head,
+  .ab-foot {
+    padding: 9px 14px;
+  }
+  #audio-batch-dialog h2 {
+    font-size: 20px;
+  }
+  #audio-batch-dialog .ab-main {
+    padding: 10px;
+  }
+}
+@media (max-width: 740px) {
+  .ab-work {
+    display: block;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  #ab-form,
+  #ab-list {
+    overflow: visible;
+    border: none;
+  }
+  #ab-form .ab-grid {
+    gap: 8px;
+  }
+  .ab-toolbar {
+    border-top: 1px solid var(--border);
+  }
+  .ab-foot {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ab-foot > div {
+    flex-basis: 100%;
+    display: flex;
+    gap: 4px;
+    justify-content: space-between;
+  }
+  .ab-foot .ab-main {
+    flex: 1;
+  }
+  #audio-batch-dialog .ab-foot small {
+    font-size: 10px;
+  }
+  .ab-index {
+    min-width: 28px;
+  }
+  .ab-change {
+    grid-template-columns: 1fr auto 1fr;
+  }
+  .ab-change span:first-child {
+    grid-column: 1/-1;
+  }
+}
+
+#ab-jump {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--soft);
+}
+#audio-batch-dialog #ab-jump button {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 7px;
+  padding: 7px 10px;
+  line-height: 1.25;
+}
+#audio-batch-dialog #ab-jump button:hover,
+#audio-batch-dialog #ab-jump button:focus-visible {
+  color: var(--ab-accent);
+  background: var(--paper);
+}
+#ab-tokens {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ab-diff summary {
+  list-style: none;
+}
+#audio-batch-dialog #ab-credit {
+  display: block;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+@media (min-width: 741px) {
+  #ab-jump [data-jump="view"] {
+    display: none;
+  }
+}
+@media (max-width: 680px) {
+  #audio-batch-dialog .ab-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  #ab-jump {
+    order: 1;
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+  #audio-batch-dialog #ab-jump button {
+    flex: 1;
+    padding: 6px 2px;
+    font-size: 11px;
+  }
+}
+@media (max-height: 430px) {
+  #audio-batch-dialog .ab-head,
+  .ab-foot {
+    padding: 5px 10px;
+    gap: 5px;
+  }
+  #audio-batch-dialog .ab-symbol,
+  #audio-batch-dialog .ab-foot small {
+    display: none;
+  }
+}

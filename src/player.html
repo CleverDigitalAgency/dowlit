@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="theme.js"></script>
+    <title>dowlit · Плеер</title>
+    <link rel="stylesheet" href="library.css" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="player.css" />
+    <script type="module" src="player.js"></script>
+  </head>
+  <body>
+    <header class="mast">
+      <a
+        href="local.html"
+        target="_blank"
+        class="logo"
+        aria-label="Dowlit · На компьютере"
+        ><span class="brand-mark" aria-hidden="true">d<span>↓</span></span
+        >dowlit</a
+      >
+      <a id="to-cabinet" href="cabinet.html">Кабинет</a>
+      <a class="return" href="local.html" target="_blank">Мои файлы ↗</a>
+      <label class="theme-switch" title="Тема оформления"></label>
+      <button
+        id="settings"
+        aria-label="Настройки и клавиши"
+        title="Настройки и клавиши"
+        data-icon="settings"
+      ></button>
+    </header>
+    <main>
+      <div class="notice" id="error" role="alert" hidden>
+        <span id="error-text"></span>
+        <button id="retry" hidden>Повторить</button
+        ><button id="dismiss" aria-label="Закрыть">×</button>
+      </div>
+      <div id="empty" hidden>
+        <div data-icon="headphones"></div>
+        <h1>Ваша аудиотека</h1>
+        <p>
+          Подключите папку с книгами и просканируйте её. Если дорожки лежат в
+          ZIP, сначала распакуйте архив.
+        </p>
+        <a class="button button-primary" href="local.html" target="_blank"
+          >Открыть «На компьютере»</a
+        >
+      </div>
+      <div id="layout" hidden>
+        <section class="stage" aria-label="Плеер">
+          <div class="portrait">
+            <div class="art" aria-hidden="true">
+              <div class="sun"></div>
+              <div class="sea"></div>
+              <img id="cover" alt="" hidden />
+            </div>
+            <div class="record">
+              <p id="author"></p>
+              <h1 id="title"></h1>
+              <select id="edition" aria-label="Аудиоверсия книги"></select>
+            </div>
+          </div>
+          <div id="preview" hidden>
+            <strong>Повтор отрывка · место сохранено</strong>
+            <button id="restore"></button>
+            <button id="keep">Продолжить отсюда</button>
+          </div>
+          <div class="chapter">
+            <span class="overline" id="chapter-number"></span>
+            <button
+              id="add-mark"
+              title="Закладка (B)"
+              aria-label="Добавить закладку"
+              data-icon="bookmark"
+            ></button>
+          </div>
+          <h2 id="track-title"></h2>
+          <input
+            id="position"
+            type="range"
+            aria-label="Позиция в главе"
+            step="0.01"
+            value="0"
+          />
+          <div class="times track-times">
+            <span id="elapsed"></span>
+            <button id="undo" title="Вернуться к месту до перемотки" hidden>
+              ↶ Вернуться
+            </button>
+            <span id="duration"></span>
+          </div>
+          <div class="transport">
+            <button
+              id="prev"
+              data-icon="prev"
+              title="Предыдущая глава ([)"
+              aria-label="Предыдущая глава"
+            ></button>
+            <button id="back" class="jump" data-icon="back">
+              <span></span>
+            </button>
+            <button
+              id="play"
+              title="Воспроизвести (пробел)"
+              aria-label="Воспроизвести"
+              data-icon="play"
+            ></button>
+            <button id="forward" class="jump" data-icon="forward">
+              <span></span>
+            </button>
+            <button
+              id="next"
+              data-icon="next"
+              title="Следующая глава (])"
+              aria-label="Следующая глава"
+            ></button>
+          </div>
+          <div class="tools">
+            <label title="Скорость"
+              ><span data-icon="speed"></span
+              ><select id="speed" aria-label="Скорость"></select
+            ></label>
+            <label title="Таймер сна"
+              ><span data-icon="sleep"></span>
+              <select id="sleep" aria-label="Таймер сна">
+                <option value="">Таймер сна</option>
+                <option value="chapter">До конца главы</option>
+                <option value="5">5 мин</option>
+                <option value="10">10 мин</option>
+                <option value="15">15 мин</option>
+                <option value="30">30 мин</option>
+                <option value="45">45 мин</option>
+                <option value="60">60 мин</option>
+                <option value="90">90 мин</option>
+              </select>
+            </label>
+            <span id="countdown"></span>
+            <button
+              id="power"
+              data-icon="power"
+              aria-pressed="false"
+              title="Не давать компьютеру засыпать во время воспроизведения. Экран может погаснуть."
+            >
+              Без сна
+            </button>
+          </div>
+          <div class="overall">
+            <div class="times">
+              <span>Вся книга</span><span id="totals"></span>
+            </div>
+            <input
+              id="overall"
+              type="range"
+              step="0.01"
+              aria-label="Позиция во всей книге"
+              value="0"
+            />
+            <div class="times">
+              <span id="heard"></span><span id="remaining"></span>
+            </div>
+          </div>
+          <div id="saved" role="status"></div>
+        </section>
+        <section class="browse" aria-label="Аудиотека">
+          <nav id="tabs" aria-label="Разделы аудиотеки">
+            <button data-pane="chapters">Главы</button>
+            <button data-pane="marks">Закладки</button>
+            <button data-pane="history">История</button>
+            <button data-pane="books">Книги</button>
+          </nav>
+          <div id="toolbar"></div>
+          <div
+            id="content"
+            tabindex="0"
+            role="region"
+            aria-label="Содержимое выбранного раздела"
+          ></div>
+        </section>
+      </div>
+    </main>
+    <audio id="audio" preload="auto"></audio>
+    <dialog id="preferences" aria-labelledby="preferences-title">
+      <form method="dialog">
+        <h2 id="preferences-title">Настройки плеера</h2>
+        <div class="fields">
+          <label
+            >Назад, сек.
+            <input type="number" id="seconds-back" min="1" max="300" required
+          /></label>
+          <label
+            >Вперёд, сек.
+            <input
+              type="number"
+              id="seconds-forward"
+              min="1"
+              max="300"
+              required
+          /></label>
+        </div>
+        <label
+          ><input type="checkbox" id="rewind" /> Назад на 5 секунд после паузы
+          дольше 5 минут</label
+        >
+        <h3>Клавиши в плеере</h3>
+        <dl>
+          <dt>Пробел</dt>
+          <dd>Слушать или поставить на паузу</dd>
+          <dt>← / →</dt>
+          <dd>Перемотать назад или вперёд</dd>
+          <dt>Shift + ← / →</dt>
+          <dd>Перемотать на минуту</dd>
+          <dt>[ / ]</dt>
+          <dd>Предыдущая или следующая глава</dd>
+          <dt>B</dt>
+          <dd>Добавить закладку</dd>
+        </dl>
+        <p>
+          «Без сна» действует, пока книга играет. Экран может погаснуть. По
+          таймеру воспроизведение остановится, и компьютер сможет уснуть по
+          своим обычным настройкам.
+        </p>
+        <p>Чтобы слушать во время работы, оставьте эту вкладку открытой.</p>
+        <button class="button button-primary">Готово</button>
+      </form>
+    </dialog>
+    <dialog id="bookmark-dialog" aria-labelledby="bookmark-title">
+      <form method="dialog">
+        <h2 id="bookmark-title">Закладка</h2>
+        <p id="bookmark-place"></p>
+        <label
+          >Заметка
+          <input
+            id="bookmark-note"
+            type="text"
+            maxlength="512"
+            placeholder="Необязательно"
+            autofocus
+        /></label>
+        <div class="actions">
+          <button type="button" id="bookmark-cancel">Отмена</button>
+          <button class="button button-primary">Сохранить закладку</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="conflict-dialog" aria-labelledby="conflict-title">
+      <h2 id="conflict-title">С какого места продолжить?</h2>
+      <p>
+        Для этой версии есть разные записи. Выберите одну вместе с её историей и
+        закладками.
+      </p>
+      <div id="choices"></div>
+      <button id="conflict-close">Позже</button>
+    </dialog>
+  </body>
+</html>
