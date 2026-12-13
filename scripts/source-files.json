@@ -27,6 +27,8 @@
   "scripts/prepare-pages.mjs",
   "scripts/source-files.json",
   "site/cabinet.png",
+  "site/hall-mobile.css",
+  "site/hall-mobile.js",
   "site/hall.webp",
   "site/icon.svg",
   "site/index.html",

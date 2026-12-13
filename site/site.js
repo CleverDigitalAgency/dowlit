@@ -1,7 +1,7 @@
 const $ = (selector) => document.querySelector(selector);
 const menu = $(".menu-toggle");
 const collapse = () => menu.setAttribute("aria-expanded", "false");
-const narrow = matchMedia("(max-width: 830px)");
+const narrow = matchMedia("(max-width: 980px)");
 function layout() {
   collapse();
   menu.hidden = !narrow.matches;
@@ -53,7 +53,6 @@ const screens = [...document.querySelectorAll(".tour-nav a")];
 const preview = $(".frame");
 const modal = $("#tour-dialog");
 const larger = $("#tour-original");
-const strip = $(".tour-nav");
 $(".pager").hidden = false;
 let current = 0;
 function showScreen(index) {
@@ -71,13 +70,6 @@ function showScreen(index) {
   image.src = selected.href;
   $("#caption").textContent = selected.dataset.caption;
   $("#counter").textContent = current + 1 + " / " + screens.length;
-  if (strip.scrollWidth > strip.clientWidth) {
-    strip.scrollLeft +=
-      selected.getBoundingClientRect().left +
-      selected.offsetWidth / 2 -
-      strip.getBoundingClientRect().left -
-      strip.clientWidth / 2;
-  }
   if (modal.open) loadLarger();
 }
 function loadLarger() {

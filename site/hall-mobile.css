@@ -1,0 +1,114 @@
+/* Extra room for the public demo's controls on phones and tablets. */
+@media (pointer: coarse) {
+  .find input {
+    font-size: 16px;
+  }
+  .search-tip {
+    display: none;
+  }
+}
+
+@media (max-width: 1000px) {
+  #tools .wayfinder > div,
+  #aisle,
+  #place {
+    width: clamp(112px, 100vw - 208px, 120px);
+  }
+  #tools .wayfinder > div {
+    background: var(--drop);
+    border-radius: 12px;
+  }
+  #place {
+    font-size: 12px;
+    letter-spacing: normal;
+  }
+  #room .player .now {
+    display: contents;
+  }
+  #room .player [data-act="mark"] {
+    display: inline-flex;
+  }
+  #room .player .info {
+    flex: 1;
+    min-width: 96px;
+  }
+  #room .player .time {
+    flex: 0.65;
+  }
+}
+
+@media (min-width: 786px) and (max-width: 1300px) {
+  #room > #console {
+    left: 52%;
+    width: min(55vw, 100vw - 410px, 700px);
+  }
+}
+
+@media (max-width: 359px) {
+  #tools {
+    --inset: 10px;
+  }
+  #room > #console {
+    width: calc(100% - 12px);
+    padding-inline: 5px;
+  }
+  #room .player {
+    gap: 2px;
+  }
+}
+
+/* Let each row grow with the title and author in the no-WebGL catalog. */
+.fallback #catalog {
+  grid-auto-rows: max-content;
+  height: calc(100% - 70px);
+  padding-bottom: 6px;
+}
+
+@media (max-width: 615px) {
+  .fallback #top nav {
+    width: 100%;
+    justify-content: center;
+    background: #241e19;
+  }
+  .fallback #catalog {
+    padding-top: 96px;
+  }
+  #catalog .result {
+    gap: 8px;
+    padding-inline: 4px;
+  }
+  #toast {
+    top: 94px;
+  }
+}
+#top:has(.expanded) ~ #toast {
+  visibility: hidden;
+}
+
+/* The interactive turntable captures touch gestures. Put controls beside
+   it on short screens so that playing a track never requires a swipe. */
+@media (min-width: 480px) and (max-height: 640px) {
+  #sheet[data-type="player"]:has(#turntable:not([hidden])) {
+    width: min(810px, 94vw);
+  }
+  #sheet[data-type="player"] #content:has(#turntable:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(262px, 1fr);
+    align-items: center;
+    gap: 12px;
+    padding: 0 16px 16px;
+  }
+  #turntable {
+    width: min(100%, 130dvh - 148px);
+    margin-inline: auto;
+  }
+  #sheet #console {
+    width: 100%;
+  }
+  #sheet .transport {
+    gap: 3px;
+  }
+  #sheet .transport button {
+    min-width: 28px;
+  }
+}

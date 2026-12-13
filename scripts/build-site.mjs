@@ -35,6 +35,8 @@ const assets = {
 
   "style.css": "site/style.css",
   "site.js": "site/site.js",
+  "hall/mobile.css": "site/hall-mobile.css",
+  "hall/mobile.js": "site/hall-mobile.js",
 };
 // Only the standalone hall and its public runtime dependencies belong on Pages.
 for (const file of JSON.parse(read("scripts/source-files.json"))) {
@@ -141,8 +143,8 @@ function documentPage(path) {
 <a class="skip" href="#main">К содержимому</a>
 <header class="mast">
   <nav class="wrap nav" aria-label="Основная навигация">
-    <a href="index.html" class="brand">${icon("BookOpen")}Dowlit</a>
-    <a href="index.html">На главную</a>
+    <a href="index.html" class="brand" aria-label="Dowlit — на главную">${icon("BookOpen")}Dowlit</a>
+    <a href="index.html" class="back-home">На главную</a>
     <a class="nav-cta" href="index.html#install">${icon("ArrowDownToLine")}Установка</a>
   </nav>
 </header>
@@ -172,6 +174,16 @@ const pages = {
 // A cached stylesheet or gallery script from a different site revision can
 // outlive the HTML on Pages. Fingerprint UI assets independently of the ZIP.
 const revisions = new Map();
+function revision(file) {
+  if (!revisions.has(file)) {
+    const bytes = readFileSync(join(root, assets[file]));
+    revisions.set(
+      file,
+      createHash("sha256").update(bytes).digest("hex").slice(0, 12),
+    );
+  }
+  return revisions.get(file);
+}
 for (const [name, html] of Object.entries(pages)) {
   for (const [, link] of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
     if (link === "https://www.litres.ru/") continue;
@@ -183,18 +195,18 @@ for (const [name, html] of Object.entries(pages)) {
   }
   pages[name] = html.replace(
     /(href|src|srcset)="([\w-]+\.(?:css|js|png|svg|webp))"/g,
-    (_, attr, file) => {
-      if (!revisions.has(file)) {
-        const bytes = readFileSync(join(root, assets[file]));
-        revisions.set(
-          file,
-          createHash("sha256").update(bytes).digest("hex").slice(0, 12),
-        );
-      }
-      return attr + '="' + file + "?v=" + revisions.get(file) + '"';
-    },
+    (_, attr, file) => attr + '="' + file + "?v=" + revision(file) + '"',
   );
 }
+// The touch layout belongs to the standalone site, not the desktop ZIP.
+const hall = "hall/index.html";
+pages[hall] = read(assets[hall]).replace(
+  "</head>",
+  `  <link rel="stylesheet" href="mobile.css?v=${revision("hall/mobile.css")}" />
+    <script type="module" src="mobile.js?v=${revision("hall/mobile.js")}"></script>
+  </head>`,
+);
+delete assets[hall];
 rmSync(dest, { recursive: true, force: true });
 mkdirSync(dest, { recursive: true });
 for (const [name, path] of Object.entries(assets)) {

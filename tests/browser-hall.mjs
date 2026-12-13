@@ -25,6 +25,7 @@ try {
     serviceWorkers: "block",
     viewport: { width: 1512, height: 828 },
     deviceScaleFactor: 1,
+    hasTouch: true,
     reducedMotion: "reduce",
   });
   page.setDefaultTimeout(18000);
@@ -120,11 +121,50 @@ try {
   assert.ok(
     Math.abs(Number(await page.locator("#seek").inputValue()) - 4500) < 100,
   );
+  if (!list) {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    if (!(await input.isVisible()))
+      await page.locator(".find button").first().tap();
+    await input.tap();
+    await input.fill(title);
+    await result.tap();
+    const marker = page.locator("#found-book.in-view");
+    await marker.waitFor();
+    await page.waitForFunction(() => !window.testRoom.stats.active);
+    // Tap the canvas itself. The focus marker only handles keyboard events.
+    const box = await marker.boundingBox();
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await card.waitFor();
+    assert.equal(await card.locator("h3").innerText(), title);
+    await page.touchscreen.tap(3, 4);
+    await card.waitFor({ state: "hidden" });
+  }
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+    [1024, 768],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.locator(saved).tap({ trial: true });
+    if (list) continue;
+    assert.ok(
+      await page
+        .locator("#place")
+        .evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+      "Clipped cabinet number at " + width,
+    );
+    const nav = await page.locator(".wayfinder").boundingBox();
+    const player = await page.locator("#console").boundingBox();
+    assert.ok(
+      nav.y + nav.height <= player.y || nav.x + nav.width <= player.x,
+      "Player covers navigation at " + width,
+    );
+  }
   assert.deepEqual(errors, []);
   console.log(
     "Hall: offline " +
       (list ? "list fallback" : "3D shelves and focus") +
-      ", search, card, music, pause, position and bookmark OK",
+      ", search, card, music, pause, position, bookmark and touch layout OK",
   );
 } finally {
   await browser.close();

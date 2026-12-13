@@ -8,6 +8,10 @@ const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE || "playwright"
 );
 const root = fileURLToPath(new URL("../dist/site/", import.meta.url));
+const widths = [
+  1920, 1440, 1280, 1180, 1024, 981, 980, 844, 834, 830, 768, 731, 730, 600,
+  444, 443, 412, 390, 389, 375, 368, 367, 360, 320,
+];
 const { version } = JSON.parse(
   readFileSync(new URL("../manifest.json", import.meta.url)),
 );
@@ -41,16 +45,39 @@ try {
     await p.goto(pathToFileURL(join(root, filename)).href);
     assert.equal(await p.locator("html").getAttribute("lang"), "ru");
     assert.equal(await p.locator("h1").count(), 1);
-    for (const width of [
-      1920, 1440, 1280, 1024, 981, 834, 830, 768, 731, 600, 390, 375, 320,
-    ]) {
+    for (const width of widths) {
       await p.setViewportSize({ width, height: width > 900 ? 850 : 760 });
-      const overflow = await p.evaluate(
-        () => document.documentElement.scrollWidth - innerWidth,
+      const label = filename + " " + width + "px";
+      const clipped = await p.evaluate(() =>
+        [
+          ...document.querySelectorAll(
+            "html, .nav, .actions, .btn, .copy-row, h1, h2, h3, .guide-body, .tour-nav",
+          ),
+        ]
+          .filter((e) => e.scrollWidth > e.clientWidth + 1)
+          .map((e) => e.id || e.className || e.tagName),
       );
-      assert.equal(overflow, 0, filename + " " + width + "px");
-      if (filename === "index.html" && [1440, 390].includes(width))
-        await photo(width);
+      assert.deepEqual(clipped, [], label);
+      if (filename !== "index.html") continue;
+      // A counter can cover the heading even if the page fits the viewport.
+      const gaps = await p.locator(".steps li").evaluateAll((items) =>
+        items.map((item) => {
+          const badge = getComputedStyle(item, "::before");
+          const heading = item.querySelector("h3").getBoundingClientRect();
+          const start = item.getBoundingClientRect().left;
+          return heading.left - start - parseFloat(badge.width);
+        }),
+      );
+      assert.equal(gaps.length, 3);
+      assert.ok(
+        gaps.every((gap) => gap >= 8),
+        label + " step gaps " + gaps,
+      );
+      if (width === 360 && process.env.DOWLIT_QA)
+        await p.locator(".steps").screenshot({
+          path: join(process.env.DOWLIT_QA, "web-install-360.png"),
+        });
+      if ([1440, 390].includes(width)) await photo(width);
     }
     if (filename !== "index.html") continue;
     await p.setViewportSize({ width: 1300, height: 850 });
@@ -67,10 +94,14 @@ try {
     );
     const demo = p.locator(".actions a[href='hall/index.html']");
     assert.equal(await demo.getAttribute("target"), "_blank");
-    await p.setViewportSize({ width: 390, height: 760 });
+    await p.setViewportSize({ width: 360, height: 760 });
     await p.locator(".menu-toggle").click();
     await p.locator("#menu").waitFor();
     await p.keyboard.press("Escape");
+    await p.locator("#menu").waitFor({ state: "hidden" });
+    await p.setViewportSize({ width: 844, height: 390 });
+    await p.locator(".menu-toggle").click();
+    await p.locator("#menu a[href='#features']").click();
     await p.locator("#menu").waitFor({ state: "hidden" });
     await p.setViewportSize({ width: 1300, height: 850 });
     await p.locator("a[href='#features']").last().click();
@@ -112,12 +143,21 @@ try {
     await modal.waitFor({ state: "hidden" });
     await p.locator(".faq summary").first().click();
     assert.ok(await p.locator(".faq details[open] p").first().isVisible());
-    await p.setViewportSize({ width: 390, height: 760 });
+    await p.setViewportSize({ width: 320, height: 568 });
     await links.last().click();
     await p.locator(".frame").click();
     assert.equal(await p.locator("#tour-title").innerText(), "3D-зал");
     await p.locator("dialog [data-move='1']").click();
     assert.equal(await p.locator("#tour-title").innerText(), "Кабинет");
+    for (const link of (await links.all()).slice(1)) {
+      await p.locator("dialog [data-move='1']").click();
+      assert.equal(
+        await p.locator("#tour-title").innerText(),
+        await link.innerText(),
+      );
+      assert.ok(await modal.evaluate((n) => n.scrollWidth <= n.clientWidth));
+      await p.locator("#tour-close").click({ trial: true });
+    }
     await p.locator("#tour-close").click();
     await p.setViewportSize({ width: 1300, height: 850 });
     for (const type of ["extension", "source"]) {
@@ -141,7 +181,7 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(
-    "Site: four pages at 13 widths, seven screenshots, mobile menu, keyboard, FAQ, two local ZIPs and SHA-256 OK",
+    `Site: four pages at ${widths.length} widths, installation steps, seven screenshots, mobile menu, keyboard, FAQ, two local ZIPs and SHA-256 OK`,
   );
 } finally {
   await browser.close();

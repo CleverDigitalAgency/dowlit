@@ -75,13 +75,13 @@ summary:focus-visible {
   top: 12px;
   left: 16px;
   z-index: 20;
-  transform: translateY(-160%);
+  clip-path: inset(50%);
   background: var(--paper);
   padding: 0.55rem 1rem;
   border-radius: 6px;
 }
 .skip:focus {
-  transform: none;
+  clip-path: none;
 }
 .wrap {
   width: min(1392px, 100% - var(--edge) * 2);
@@ -105,6 +105,7 @@ h2 {
   font: 400 1em/1.06 var(--serif);
   letter-spacing: -0.045em;
   text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 h2 {
   font-size: clamp(39px, 3.5vw, 58px);
@@ -214,6 +215,7 @@ footer a:hover {
 }
 .menu-toggle {
   gap: 6px;
+  min-height: 44px;
 }
 .hero {
   color: var(--cream);
@@ -312,6 +314,7 @@ h1 {
 }
 .intro h1 {
   margin: 0.25em 0 0.28em;
+  hyphens: auto;
   text-shadow: 0 3px 18px #26150640;
 }
 h1 em {
@@ -329,7 +332,12 @@ h1 em {
 .actions {
   gap: 14px;
   flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
   margin: 35px 0 0;
+}
+.actions .btn {
+  flex: 1 0 auto;
 }
 .btn {
   gap: 10px;
@@ -342,7 +350,9 @@ h1 em {
   line-height: 1.3;
   border-radius: 99px;
   border: 1px solid transparent;
-  white-space: nowrap;
+  max-width: 100%;
+  text-align: center;
+  text-wrap: balance;
 }
 .gold {
   color: #2b1a09;
@@ -434,7 +444,7 @@ h1 em {
 }
 .tour-menu h2 {
   margin: 0 0 0.69em;
-  white-space: nowrap;
+  font-size: clamp(39px, 3.3vw, 56px);
 }
 .tour-nav {
   display: grid;
@@ -564,6 +574,12 @@ dialog::backdrop {
 .tour-bar strong {
   font: 23px var(--serif);
   margin-right: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.15;
+}
+.tour-bar button {
+  flex: none;
 }
 .tour-bar button:hover {
   background: #392b1d;
@@ -593,6 +609,11 @@ dialog::backdrop {
   align-items: center;
   gap: 42px;
   padding-block: clamp(50px, 4.7vw, 80px);
+}
+.invitation .btn,
+.source-download {
+  flex: none;
+  max-width: 100%;
 }
 .invitation::after {
   content: "";
@@ -652,17 +673,26 @@ dialog::backdrop {
   counter-reset: step;
 }
 .steps li {
-  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 20px;
   counter-increment: step;
-  padding: 3px 0 0 67px;
+}
+.steps li > * {
+  grid-column: 2;
+}
+.steps h3 {
+  align-self: center;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 .steps li + li {
   margin-top: 36px;
 }
 .steps li::before {
-  position: absolute;
-  top: 0;
-  left: 0;
+  grid-area: 1 / 1;
+  align-self: center;
+  box-sizing: border-box;
   content: counter(step);
   display: grid;
   place-items: center;
@@ -679,6 +709,7 @@ dialog::backdrop {
 .copy-row {
   background: #eee4d3;
   gap: 12px;
+  flex-wrap: wrap;
   width: fit-content;
   max-width: 100%;
   padding: 6px 6px 6px 14px;
@@ -694,6 +725,7 @@ dialog::backdrop {
   gap: 7px;
   font-size: 14px;
   padding: 7px 10px;
+  min-height: 40px;
   background: #fbf6ec;
   border: 1px solid #ad8c5940;
 }
@@ -855,6 +887,13 @@ footer {
   }
   .nav {
     font-size: 14px;
+    gap: 18px;
+  }
+  #menu {
+    gap: 16px;
+  }
+  .nav-cta {
+    padding: 8px 13px;
   }
   .hero::before {
     background: linear-gradient(
@@ -912,12 +951,6 @@ footer {
     font-size: 29px;
     gap: 8px;
   }
-  #menu {
-    gap: 16px;
-  }
-  .nav-cta {
-    padding: 8px 13px;
-  }
   .intro {
     padding: 64px 0 70px;
     width: 54%;
@@ -965,20 +998,19 @@ footer {
     gap: 8px;
     padding: 8px 11px;
     background: #eee4d3;
-    min-height: 40px;
+    min-height: 44px;
+    flex: auto;
+    justify-content: center;
   }
   .tour-nav a[aria-current]::after {
     display: none;
-  }
-  .guide h1 {
-    overflow-wrap: anywhere;
   }
   .split {
     grid-template-columns: 36% 1fr;
     gap: 5%;
   }
   .steps li {
-    padding-left: 50px;
+    column-gap: 12px;
   }
   .steps li::before {
     width: 34px;
@@ -1005,11 +1037,6 @@ footer {
   .toc {
     font-size: 14px;
   }
-}
-@media (max-width: 830px) {
-  .mast .nav {
-    gap: 18px;
-  }
   .nav #menu {
     position: absolute;
     left: 0;
@@ -1019,8 +1046,9 @@ footer {
     background: #211b16;
     box-shadow: 0 10px 20px #140d0840;
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 12px;
+    overflow-wrap: anywhere;
   }
   #menu a {
     min-height: 44px;
@@ -1029,7 +1057,23 @@ footer {
     display: none;
   }
   .nav:has(.menu-toggle[hidden]) {
-    margin-bottom: 162px;
+    height: auto;
+    flex-wrap: wrap;
+    padding-block: 12px;
+    row-gap: 8px;
+  }
+  .menu-toggle[hidden] + #menu {
+    position: static;
+    order: 1;
+    width: 100%;
+    padding: 0;
+    box-shadow: none;
+    background: none;
+  }
+}
+@media (max-width: 830px) {
+  .mast .nav {
+    gap: 18px;
   }
   .actions .btn {
     padding-inline: 14px;
@@ -1045,7 +1089,6 @@ footer {
     width: 55%;
   }
   .copy-row {
-    flex-wrap: wrap;
     gap: 6px;
   }
 }
@@ -1064,6 +1107,7 @@ footer {
     gap: 6px;
     font-size: 13px;
     padding: 7px 12px;
+    min-height: 40px;
   }
   .hero {
     display: flex;
@@ -1117,6 +1161,8 @@ footer {
   .actions {
     margin-top: 23px;
     gap: 9px;
+    width: 100%;
+    max-width: min(440px, 100%);
   }
   .actions .btn {
     padding-inline: 15px;
@@ -1128,22 +1174,6 @@ footer {
   }
   .section {
     padding-block: 50px;
-  }
-  .tour-nav {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scroll-padding-inline: var(--edge);
-    margin-inline: calc(-1 * var(--edge));
-    padding: 5px var(--edge);
-    scrollbar-width: thin;
-    scrollbar-color: #b49366 transparent;
-  }
-  .tour-nav a {
-    flex: none;
-    min-height: 43px;
-  }
-  .tour-nav a:last-child {
-    margin-right: var(--edge);
   }
   .tour-menu h2 {
     margin-bottom: 17px;
@@ -1180,8 +1210,8 @@ footer {
     font-size: 20px;
   }
   .tour-bar button {
-    width: 37px;
-    height: 37px;
+    width: 42px;
+    height: 42px;
   }
   .invitation,
   .code {
@@ -1193,7 +1223,13 @@ footer {
     display: block;
   }
   .steps {
-    margin-top: 42px;
+    margin-top: 34px;
+  }
+  .steps li > :not(h3) {
+    grid-column: 1 / -1;
+  }
+  .steps li + li {
+    margin-top: 28px;
   }
   .installation .eyebrow {
     font-size: 11px;
@@ -1223,7 +1259,6 @@ footer {
   }
   .guide h1 {
     font-size: clamp(36px, 9vw, 58px);
-    overflow-wrap: anywhere;
   }
   .guide-layout {
     display: block;
@@ -1254,8 +1289,14 @@ footer {
   .actions svg.lucide {
     width: 17px;
   }
-  .steps li {
-    padding-left: 42px;
+  .tour-nav a {
+    padding-inline: 7px;
+    gap: 5px;
+    font-size: 13px;
+  }
+  .steps h3 {
+    font-size: 18px;
+    line-height: 1.3;
   }
   .copy-row {
     padding: 6px 8px;
@@ -1264,25 +1305,35 @@ footer {
     font-size: 13px;
   }
   .copy-row button {
-    font-size: 12px;
-    padding: 6px;
+    font-size: 13px;
+    padding: 6px 9px;
   }
   .copy-row svg.lucide {
     display: none;
   }
 }
+@media (max-width: 389px) {
+  .nav .back-home,
+  .actions svg.lucide {
+    display: none;
+  }
+}
 @media (max-width: 367px) {
   .mast .nav {
-    gap: 10px;
+    gap: 7px;
   }
   .mast .nav a:not(.brand) {
     font-size: 13px;
   }
   .brand {
-    font-size: 24px;
+    font-size: 23px;
+    gap: 4px;
+  }
+  .brand svg.lucide {
+    flex-shrink: 1;
   }
   .nav-cta {
-    padding: 6px 9px;
+    padding: 6px 7px;
   }
   .intro {
     padding-top: 34px;
@@ -1291,24 +1342,10 @@ footer {
     font-size: 15.5vw;
   }
   .actions .btn {
-    flex: 1;
     min-height: 44px;
-  }
-  .actions svg.lucide {
-    display: none;
   }
   .spec {
     gap: 5px;
-  }
-  .steps li {
-    padding-left: 0;
-  }
-  .steps li::before {
-    float: left;
-    margin: 0 10px 5px 0;
-  }
-  .steps li p {
-    clear: both;
   }
 }
 @media (prefers-reduced-motion: reduce) {
