@@ -1,6 +1,7 @@
 // Routes each persistent job to Chrome Downloads or its captured library folder.
 // Authentication is resolved at start/resume and is never written to the database.
 import { resolveFile } from "./local-files.js";
+import { downloadMime } from "./download-mime.js";
 const isFolder = (id) => typeof id === "string" && id.startsWith("folder:");
 function audioResult(value) {
   if (!value.audioSource) return undefined;
@@ -64,6 +65,7 @@ export class DownloadRouter {
       bytesReceived: record.bytesReceived || 0,
       totalBytes: record.totalBytes || record.job.size || 0,
       fileSize: record.state === "complete" ? record.bytesReceived : -1,
+      verifiedSize: record.verifiedSize,
       mime: record.mime || "",
       stage: record.stage,
       ...record.audioResult,
@@ -116,6 +118,7 @@ export class DownloadRouter {
         const headers = await this.getHeaders(record.job);
         const result = await this.start(record.job, root, {
           headers,
+          database: this.database,
           signal: operation.controller.signal,
           onProgress: (progress) => {
             if (operation.stopping) return;
@@ -136,6 +139,7 @@ export class DownloadRouter {
           canResume: false,
           bytesReceived: result.size,
           totalBytes: result.size,
+          verifiedSize: result.verifiedSize,
           path: result.path,
           stage: "",
           audioResult: audioResult(result),
@@ -187,10 +191,12 @@ export class DownloadRouter {
             audioResult: audioResult(saved),
             bytesReceived: saved.size ?? saved.bytesCommitted,
             totalBytes: saved.size ?? saved.totalBytes,
+            verifiedSize: saved.verifiedSize,
             mime: saved.mime || "",
             paused: false,
             canResume: false,
             exists: true,
+            error: null,
             endTime: new Date().toISOString(),
           });
         else
@@ -214,6 +220,42 @@ export class DownloadRouter {
       await this.database.put("meta", record);
     }
     return [this.item(record)];
+  }
+  // A completed transfer in IndexedDB alone is not proof the original
+  // file is still there. Inspect its receipt and CRC without starting a job.
+  async verifiedHtml(job) {
+    const id = job.downloadId;
+    if (!isFolder(id) || this.active.has(id)) return null;
+    const record = await this.database.get("meta", this.key(id));
+    if (
+      record?.state !== "complete" ||
+      record.id !== id ||
+      record.job?.id !== job.id ||
+      record.job.accountId !== job.accountId ||
+      record.job.folderRootId !== job.folderRootId ||
+      record.job.bookId !== job.bookId ||
+      record.job.fileKey !== job.fileKey ||
+      record.job.format !== "html" ||
+      record.job.asset ||
+      downloadMime(record.mime) !== "text/html" ||
+      record.verifiedSize !== job.bytesReceived ||
+      record.bytesReceived !== record.verifiedSize ||
+      record.totalBytes !== record.verifiedSize
+    )
+      return null;
+    const root = await this.getRoot(job.folderRootId);
+    if (!root) return null;
+    const saved = await this.inspect(job, root);
+    if (
+      !saved?.complete ||
+      saved.path !== record.path ||
+      saved.verifiedSize !== record.verifiedSize ||
+      saved.totalBytes !== record.verifiedSize ||
+      saved.bytesCommitted !== record.verifiedSize ||
+      downloadMime(saved.mime) !== "text/html"
+    )
+      return null;
+    return this.item(record);
   }
   async recover(job) {
     const matches = (
@@ -264,6 +306,7 @@ export class DownloadRouter {
     Object.assign(record, {
       paused: false,
       state: "in_progress",
+      stage: "",
       error: null,
       canResume: true,
     });

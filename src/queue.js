@@ -1,4 +1,5 @@
 import { isCoverJob, nativeCover } from "./cover-source.js";
+import { downloadMime, unexpectedBookMime } from "./download-mime.js";
 // Persist intentions and reconcile Chrome or selected-folder transfer IDs.
 const ACTIVE = new Set(["starting", "downloading"]);
 const now = () => new Date().toISOString();
@@ -113,6 +114,41 @@ export class DownloadQueue {
       throw new Error("Загрузка не найдена для текущего аккаунта");
     return job;
   }
+  // Reclassify old failures and dormant jobs without touching completed
+  // files or resuming anything when a publisher lifts a restriction.
+  syncRestrictions(owner, books) {
+    const flags = new Map(
+      books
+        .filter(
+          (b) =>
+            b.accountId === owner && typeof b.downloadRestricted === "boolean",
+        )
+        .map((b) => [String(b.id), b.downloadRestricted]),
+    );
+    if (!flags.size) return;
+    return this.serial(async () => {
+      if (this.getAccount()?.id !== owner) return;
+      for (const job of await this.database.all("jobs", owner)) {
+        if (job.asset || this.getAccount()?.id !== owner) continue;
+        const flag = flags.get(String(job.bookId));
+        if (flag && ["failed", "paused", "queued"].includes(job.status)) {
+          await this.write({
+            ...job,
+            status: "restricted",
+            stage: "",
+            error: null,
+          });
+        } else if (flag === false && job.status === "restricted") {
+          await this.write({
+            ...job,
+            status: "failed",
+            error:
+              "Ограничение снято. Повторите загрузку или выберите формат заново.",
+          });
+        }
+      }
+    });
+  }
   async enqueue(items) {
     return this.serial(async () => {
       const replaced = [];
@@ -188,6 +224,22 @@ export class DownloadQueue {
         if (capacity-- <= 0) break;
         if (!canRun(job, await this.getSettings())) break;
         if (this.getAccount()?.id !== account.id) break;
+        // A previously reviewed plan or paused job may predate a rights change.
+        if (
+          !job.asset &&
+          job.bookId &&
+          (await this.database.get("books", account.id + ":" + job.bookId))
+            ?.downloadRestricted
+        ) {
+          await this.write({
+            ...job,
+            status: "restricted",
+            error: null,
+            stage: "",
+          });
+          capacity++;
+          continue;
+        }
         const starting = await this.write({
           ...job,
           status: "starting",
@@ -326,27 +378,41 @@ export class DownloadQueue {
     if (item.state === "complete") {
       const actualSize =
         item.fileSize >= 0 ? item.fileSize : item.bytesReceived;
+      const sameFolder =
+        item.folderRootId && item.folderRootId === current.folderRootId;
+      // Only the selected-folder writer can verify a changed representation.
+      // Keep the catalogue size as part of the original checkpoint identity.
+      const verified =
+        sameFolder &&
+        Number.isSafeInteger(actualSize) &&
+        actualSize > 0 &&
+        item.verifiedSize === actualSize &&
+        item.bytesReceived === actualSize &&
+        item.totalBytes === actualSize;
       const processed =
-        item.folderRootId &&
+        sameFolder &&
         current.audio &&
-        item.folderRootId === current.folderRootId &&
         (item.tagsChanged || item.audioSource === "zip");
       const invalidSize =
+        !verified &&
         !processed &&
         current.size > 0 &&
         actualSize >= 0 &&
         actualSize !== current.size;
+      const verifiedHtml =
+        verified && current.format === "html" && !current.asset;
       const invalidType =
         (!current.asset || isCoverJob(current)) &&
-        /text\/html|application\/json/.test(item.mime || "");
+        unexpectedBookMime(downloadMime(item.mime), verifiedHtml);
       if (invalidSize || invalidType) {
         next.status = "failed";
         next.error = invalidSize
           ? `Размер не совпал: ожидалось ${current.size}, получено ${actualSize} байт`
-          : "Вместо книги сервер вернул страницу или сообщение. Войдите в ЛитРес и повторите.";
+          : "Тип ответа сервера не соответствует выбранному формату книги. Проверьте доступные форматы на ЛитРес.";
       } else {
         next.status = "completed";
         next.error = null;
+        if (verified) next.verifiedSize = actualSize;
         next.completedAt = item.endTime || now();
         const details = item.audioSource
           ? {
@@ -424,7 +490,7 @@ export class DownloadQueue {
     await this.serial(async () => {
       const jobs = await this.database.all("jobs");
       const job = jobs.find((j) => j.downloadId === delta.id);
-      if (!job) return;
+      if (!job || job.status === "restricted") return;
       const [item] = await this.downloads.search({ id: delta.id });
       if (item) await this.applyItem(job, item);
       if (delta.exists) {
@@ -464,12 +530,37 @@ export class DownloadQueue {
     });
     this.changed();
   }
+  // Older queues could reject an already verified HTML document on the
+  // final MIME check. Never requeue it or prompt for disk access on startup.
+  async restoreVerifiedHtml(job) {
+    if (
+      job.status !== "failed" ||
+      job.format !== "html" ||
+      job.asset ||
+      !job.folderRootId ||
+      !job.downloadId ||
+      !Number.isSafeInteger(job.bytesReceived) ||
+      job.bytesReceived <= 0 ||
+      job.bytesReceived !== job.totalBytes ||
+      job.accountId !== this.getAccount()?.id ||
+      !this.downloads.verifiedHtml
+    )
+      return false;
+    const item = await this.downloads.verifiedHtml(job).catch(() => null);
+    if (!item || job.accountId !== this.getAccount()?.id) return false;
+    await this.applyItem(job, item);
+    return true;
+  }
   async reconcile() {
     await this.serial(async () => {
       const account = this.getAccount();
       const jobs = await this.database.all("jobs");
       await this.release(jobs, { reconcile: true });
       for (const job of jobs) {
+        if (job.status === "failed") {
+          await this.restoreVerifiedHtml(job);
+          continue;
+        }
         if (!["starting", "downloading", "paused"].includes(job.status))
           continue;
         if (job.status === "paused" && job.downloadId == null) continue;
@@ -597,18 +688,18 @@ export class DownloadQueue {
       return transition("queued", {
         downloadId: resumable ? job.downloadId : null,
         error: null,
-        bytesReceived: resumable ? job.bytesReceived : 0,
+        stage: "",
+        bytesReceived: resumable ? item.bytesReceived || 0 : 0,
+        totalBytes: (resumable && item.totalBytes) || job.size || 0,
       });
     }
   }
   async control(id, action) {
     await this.serial(async () => {
       const scope = pauseId(await this.getSettings());
-      const next = await this.controlChange(
-        await this.ensureOwned(id),
-        action,
-        scope,
-      );
+      const job = await this.ensureOwned(id);
+      if (action === "retry" && (await this.restoreVerifiedHtml(job))) return;
+      const next = await this.controlChange(job, action, scope);
       if (next) {
         await this.write(next);
         if (action === "retry" && next.audioCheck) await this.release([next]);
@@ -649,13 +740,23 @@ export class DownloadQueue {
         throw new Error(
           "Часть загрузок не найдена для текущего аккаунта. Обновите список.",
         );
-      const scope = selected ? pauseId(await this.getSettings()) : null;
+      // "Retry failed" explicitly starts only the failed subset, just like
+      // retrying one book. Leave all other jobs and the global pause alone.
+      const scope =
+        selected || action === "retry"
+          ? pauseId(await this.getSettings())
+          : null;
       const updates = [];
+      let restored = 0;
       let firstError;
       for (const job of jobs) {
         assertOwner();
         if (action === "retry" && job.status !== "failed") continue;
         try {
+          if (action === "retry" && (await this.restoreVerifiedHtml(job))) {
+            restored++;
+            continue;
+          }
           const next = await this.controlChange(job, action, scope);
           if (next) updates.push({ ...next, updatedAt: now() });
         } catch (error) {
@@ -674,7 +775,7 @@ export class DownloadQueue {
           await this.release(updates);
         this.changed();
       }
-      return { error: firstError, updated: updates.length };
+      return { error: firstError, updated: updates.length + restored };
     });
     if (selected || action === "resume" || action === "retry") void this.pump();
     if (error) throw error;

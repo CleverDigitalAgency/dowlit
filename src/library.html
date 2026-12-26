@@ -27,7 +27,7 @@
           <span class="brand-mark" aria-hidden="true">d<span>↓</span></span>
           <span class="brand-name">dowlit</span>
           <span class="version" id="app-version" title="Версия расширения"
-            >1.8.0</span
+            >1.8.3</span
           >
         </a>
         <nav id="navigation">
@@ -410,6 +410,7 @@
                   <option value="downloaded">Скачано</option>
                   <option value="partial">Частично</option>
                   <option value="failed">Есть ошибка</option>
+                  <option value="restricted">Только на ЛитРес</option>
                   <option value="missing">Файл отсутствует</option>
                   <option value="unknown">Наличие не подтверждено</option>
                 </select></label
@@ -484,6 +485,8 @@
                 ><button data-job-filter="paused">На паузе</button
                 ><button data-job-filter="completed">Готово</button
                 ><button data-job-filter="failed">С ошибкой</button
+                ><button data-job-filter="restricted" hidden>
+                  Только на ЛитРес</button
                 ><button data-job-filter="cancelled" hidden>Отменено</button>
               </div>
               <div class="queue-actions">
@@ -507,6 +510,7 @@
                 </button>
               </div>
             </div>
+            <p id="queue-retry-hint" hidden></p>
             <p id="queue-paused" role="status" hidden>
               Общая пауза включена. Можно продолжить отдельную книгу или нажать
               «Продолжить все».

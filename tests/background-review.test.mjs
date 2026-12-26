@@ -74,7 +74,10 @@ async function backgroundHarness(database, folderLookup, configure) {
   ).replace(/^import[\s\S]*?;\r?\n/gm, "");
   const dependencies = {
     db: database,
-    api: { getAccount: async () => values.activeAccount },
+    api: {
+      getAccount: async () => values.activeAccount,
+      fetchBook: async (id) => ({ id, is_drm: false }),
+    },
     ...core,
     coverJobUrl,
     DownloadQueue,
@@ -436,6 +439,64 @@ test("preview retries unknown files and skips active intentions without writing 
     ["epub", "txt"],
   );
   assert.equal((await database.all("jobs")).length, 1);
+});
+
+test("upgrade checks old failures by edition, leaves a regular failure retryable and protects successful files", async () => {
+  const database = memoryDatabase();
+  const checked = [];
+  const entry = (id, format, status) => ({
+    id: "1:" + id + ":" + format,
+    bookId: id,
+    accountId: "1",
+    format,
+    status,
+    createdAt: "2025-01-01",
+    asset: format === "cover",
+    attempts: 1,
+    error:
+      status === "failed"
+        ? "Загрузка прервана: Войдите в ЛитРес и обновите библиотеку"
+        : null,
+  });
+  for (const [id, format] of [
+    ["10", "pdf"],
+    ["11", "pdf"],
+    ["12", "epub"],
+    ["13", "html"],
+    ["14", "pdf"],
+  ]) {
+    await database.put("books", {
+      id,
+      key: "1:" + id,
+      accountId: "1",
+      title: "Book " + id,
+      kind: "text",
+      formatsLoaded: true,
+      files: [{ key: format, format, kind: "text" }],
+    });
+    await database.put(
+      "jobs",
+      entry(id, format, id === "14" ? "completed" : "failed"),
+    );
+    await database.put("jobs", entry(id, "cover", "completed"));
+  }
+  const bg = await backgroundHarness(database, null, ({ api }) => {
+    api.fetchBook = async (id) => {
+      checked.push(id);
+      return { id, is_drm: id !== "13" };
+    };
+  });
+  await settle();
+  const state = await bg.getState();
+  assert.deepEqual(checked.sort(), ["10", "11", "12", "13"]);
+  assert.equal(state.stats.failed, 1);
+  assert.equal(state.jobs.filter((j) => j.status === "restricted").length, 3);
+  assert.equal(state.books.filter((b) => b.status === "restricted").length, 3);
+  assert.equal(state.jobs.find((j) => j.format === "html").status, "failed");
+  assert.equal(state.jobs.filter((j) => j.status === "completed").length, 6);
+  await bg.dispatch({ action: "retryJob", id: "1:10:pdf" });
+  await settle();
+  assert.equal((await database.get("jobs", "1:10:pdf")).status, "restricted");
 });
 
 test("a preview can target a saved folder without changing the default or falling back when access is lost", async () => {

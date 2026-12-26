@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizeBook,
+  litresBookUrl,
   normalizeFiles,
   safeSegment,
   buildFilePath,
@@ -12,6 +13,50 @@ import {
   formatDuration,
 } from "../src/core.js";
 
+test("book pages target the matching edition and never forward private URLs", () => {
+  const site = "https://www.litres.ru";
+  const fallback = site + "/pages/biblio_book/?art=42";
+  for (const path of [
+    "/book/author/title-42/",
+    "/audiobook/title-42/",
+    "/podcast/author/title-42/",
+  ]) {
+    assert.equal(
+      litresBookUrl({ id: "42", url: path + "?src=test#intro" }),
+      site + path,
+    );
+    assert.equal(
+      normalizeBook({ id: 42, url: "https://litres.ru" + path }).url,
+      site + path,
+    );
+  }
+  for (const url of [
+    undefined,
+    "/art/42/",
+    "/book/story-142/",
+    "/download_book/42/3/file.epub",
+    "https://litres.ru.example.com/book/wrong-42/",
+    "https://cdn.litres.ru/book/title-42/",
+    "https://name@litres.ru/book/title-42/",
+    "javascript:alert(1)",
+    "/pages/biblio_book/?art=84",
+  ])
+    assert.equal(litresBookUrl({ id: 42, url }), fallback);
+  for (const id of [
+    null,
+    undefined,
+    "",
+    0,
+    -1,
+    "demo-2",
+    "1?url=2",
+    "9007199254740992",
+  ])
+    assert.equal(litresBookUrl({ id }), "");
+  const byArt = normalizeBook({ art_id: 42 });
+  assert.equal(byArt.id, "42");
+  assert.equal(byArt.url, fallback);
+});
 test("обложка не переносит параметры ссылки и чужие домены в каталог", () => {
   const cover = (url) => normalizeBook({ id: 123, cover_url: url }).cover;
   assert.equal(

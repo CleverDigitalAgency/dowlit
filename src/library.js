@@ -6,6 +6,7 @@ import {
 import { createDownloadCards } from "./download-cards.js";
 import { listening } from "./listening.js";
 import {
+  litresBookUrl,
   publicCoverUrl,
   buildFilePath,
   filterBooks,
@@ -25,6 +26,14 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const DEMO = new URLSearchParams(location.search).get("demo") === "1";
+const pageVersion = $("app-version").textContent.trim();
+const reloadNotice =
+  "Chrome ещё использует прежнюю версию Dowlit. Откройте chrome://extensions, нажмите ↻ на карточке Dowlit и заново откройте кабинет.";
+const needsReload = () =>
+  !DEMO &&
+  location.protocol === "chrome-extension:" &&
+  hasLoadedState &&
+  pageVersion !== state.version;
 const icons = {
   chevron: '<path d="m9 5 7 7-7 7"/>',
   library:
@@ -100,13 +109,20 @@ function button(text, action, iconName, className = "button button-outline") {
   if (text) n.append(document.createTextNode(text));
   return n;
 }
-function safeUrl(value) {
-  try {
-    const u = new URL(value);
-    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
-  } catch {
-    return null;
-  }
+function bookLink(book, className) {
+  if (DEMO || !book) return null;
+  const url = litresBookUrl(book);
+  if (!url) return null;
+  const link = node("a", "litres-link " + className);
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.title =
+    "Открыть " +
+    (book.title ? "«" + book.title + "»" : "книгу") +
+    " на ЛитРес в новой вкладке";
+  link.setAttribute("aria-label", link.title);
+  return link;
 }
 const formatLabels = {
   epub: "EPUB",
@@ -131,6 +147,7 @@ const statusLabels = {
   partial: "Частично скачано",
   downloaded: "Скачано",
   failed: "Есть ошибка",
+  restricted: "Только на ЛитРес",
   missing: "Файл отсутствует",
   unknown: "Наличие не подтверждено",
 };
@@ -141,6 +158,7 @@ const jobLabels = {
   paused: "На паузе",
   completed: "Готово",
   failed: "Ошибка",
+  restricted: "Только на ЛитРес",
   cancelled: "Отменено",
 };
 let state = {
@@ -557,6 +575,8 @@ function fillOptions(id, values, first, labelFn = (v) => v) {
   sel.value = values.includes(old) ? old : "";
 }
 function renderCatalog() {
+  for (const book of state.books)
+    if (book.downloadRestricted) selected.delete(String(book.id));
   const titles = {
     library: [
       "КНИГИ, КОТОРЫЕ ВЫ ВЫБРАЛИ",
@@ -629,6 +649,8 @@ function renderCatalog() {
       b.authors,
       b.narrators,
       b.cover,
+      b.url,
+      b.kind,
       b.demoColor,
       b.status,
       b.favorite,
@@ -743,6 +765,8 @@ function renderBookCard(book) {
   const cb = node("input", "book-select");
   cb.type = "checkbox";
   cb.checked = selected.has(String(book.id));
+  cb.disabled = !!book.downloadRestricted;
+  if (cb.disabled) cb.title = "ЛитРес не разрешает скачать это издание файлом";
   cb.dataset.selectId = book.id;
   cb.setAttribute("aria-label", `Выбрать книгу «${book.title}»`);
   card.append(cb);
@@ -761,26 +785,29 @@ function renderBookCard(book) {
   );
   fav.setAttribute("aria-pressed", String(!!book.favorite));
   card.append(fav);
+  const frame = node("div", "cover-frame");
   const coverBtn = button("", null, null, "cover-button");
   coverBtn.dataset.detailId = book.id;
   coverBtn.setAttribute("aria-label", `Открыть книгу «${book.title}»`);
   coverBtn.append(cover(book));
   const badges = node("div", "cover-badges");
-  if (book.isNew) badges.append(node("span", "cover-tag new", "НОВОЕ"));
+  if (book.downloadRestricted)
+    badges.append(node("span", "cover-tag", "Только на ЛитРес"));
+  else if (book.isNew) badges.append(node("span", "cover-tag new", "НОВОЕ"));
   else if (book.status === "downloaded") {
     const badge = node("span", "cover-tag");
     badge.append(icon("check"), "Скачано");
     badges.append(badge);
   } else if (book.status === "failed")
     badges.append(node("span", "cover-tag", "Ошибка"));
-  const kindBadge = node("span", "cover-tag kind");
+  const kindBadge =
+    bookLink(book, "cover-tag kind") || node("span", "cover-tag kind");
   kindBadge.append(icon(book.kind === "audio" ? "headphones" : "book"));
-  kindBadge.append(
-    document.createTextNode(book.kind === "audio" ? "Аудио" : "Книга"),
-  );
+  kindBadge.append(node("span", "", book.kind === "audio" ? "Аудио" : "Книга"));
+  if (kindBadge.href) kindBadge.append(icon("external"));
   badges.append(kindBadge);
-  coverBtn.append(badges);
-  card.append(coverBtn);
+  frame.append(coverBtn, badges);
+  card.append(frame);
   const info = node("div", "book-info"),
     h = node("h3"),
     title = button(book.title, null, null, "book-title-button");
@@ -841,24 +868,34 @@ function renderBookCard(book) {
   side.append(
     node("span", "book-state", statusLabels[book.status] || "Не скачано"),
   );
-  const dl = button(
-    "Скачать",
-    null,
-    "download",
-    "button button-outline button-small",
-  );
-  dl.dataset.previewId = book.id;
-  side.append(dl);
+  if (book.downloadRestricted) {
+    const open = bookLink(book, "button button-outline button-small");
+    if (open) {
+      open.append("Открыть", icon("external"));
+      side.append(open);
+    }
+  } else {
+    const dl = button(
+      "Скачать",
+      null,
+      "download",
+      "button button-outline button-small",
+    );
+    dl.dataset.previewId = book.id;
+    side.append(dl);
+  }
   card.append(side);
   return card;
 }
 function updateSelection() {
+  const selectable = visibleBooks.filter((b) => !b.downloadRestricted);
   const count = selected.size,
-    shown = visibleBooks.filter((b) => selected.has(String(b.id))).length;
+    shown = selectable.filter((b) => selected.has(String(b.id))).length;
+  $("select-all").disabled = !selectable.length;
   $("selection-label").textContent = count ? `Выбрано: ${count}` : "";
   $("select-all").checked =
-    visibleBooks.length > 0 && shown === visibleBooks.length;
-  $("select-all").indeterminate = shown > 0 && shown < visibleBooks.length;
+    selectable.length > 0 && shown === selectable.length;
+  $("select-all").indeterminate = shown > 0 && shown < selectable.length;
   $("save-selected-top").disabled = !count;
   const backup = $("backup-library");
   backup.disabled =
@@ -947,9 +984,45 @@ function renderJobPages(total, pages) {
     select.selectedIndex = jobPage;
   }
 }
+// Only the page has the user gesture needed to renew a directory grant.
+// A retry always targets the original folder, even if the active tab changed.
+async function checkRetryFolders(ids) {
+  if (DEMO) return;
+  if (needsReload()) throw new Error(reloadNotice);
+  const selected = ids && new Set(ids);
+  const folders = new Map();
+  for (const job of state.jobs) {
+    if (
+      !job.folderRootId ||
+      !(selected ? selected.has(job.id) : job.status === "failed")
+    )
+      continue;
+    folders.set(job.folderRootId, job.folderRootName);
+  }
+  for (const [id, name] of folders) {
+    try {
+      const handle = await getLibraryDirectoryById(id, {
+        requestPermission: true,
+      });
+      if (handle) continue;
+    } catch (error) {
+      if (
+        error.code !== "FOLDER_PERMISSION" &&
+        !(error instanceof DOMException)
+      )
+        throw error;
+    }
+    throw new Error(
+      "Нет доступа к папке «" +
+        (name || "Библиотека") +
+        "». Подключите диск и разрешите запись в эту папку. Затем повторите загрузку.",
+    );
+  }
+}
 const cards = createDownloadCards({
   node,
   icon,
+  bookLink,
   button,
   fileCount,
   labels: jobLabels,
@@ -957,6 +1030,7 @@ const cards = createDownloadCards({
   control(target, command, ids, title) {
     const run = () =>
       withBusy(target, async () => {
+        if (command === "retry") await checkRetryFolders(ids);
         await api("controlJobs", { ids, command });
         await refresh(true);
       });
@@ -991,6 +1065,32 @@ function renderJobs() {
   const start = jobPage * JOBS_PER_PAGE;
   const page = visible.slice(start, start + JOBS_PER_PAGE);
   const stats = summarizeJobs(jobs);
+  const restricted = stats.restricted
+    ? new Set(
+        jobs
+          .filter((j) => j.status === "restricted")
+          .map((j) => j.bookId ?? j.id),
+      ).size
+    : 0;
+  const restrictedTab = document.querySelector(
+    '[data-job-filter="restricted"]',
+  );
+  restrictedTab.hidden = !restricted && jobFilter !== "restricted";
+  restrictedTab.textContent =
+    "Только на ЛитРес" + (restricted ? " · " + restricted : "");
+  document.querySelector('[data-action="retry-failed"]').hidden =
+    !stats.failed || jobFilter === "restricted";
+  document.querySelector("#downloads-view .queue-actions").hidden =
+    jobFilter === "restricted";
+  const retryHint = $("queue-retry-hint");
+  retryHint.hidden =
+    !needsReload() && (!stats.failed || !["failed", "all"].includes(jobFilter));
+  if (!retryHint.hidden)
+    retryHint.textContent = needsReload()
+      ? reloadNotice
+      : "«Повторить ошибки» вернёт в очередь только файлы с ошибками (" +
+        stats.failed +
+        "). Уже сохранённые файлы останутся на месте.";
   const hasCancelled = stats.cancelled > 0;
   const counts = [
     [
@@ -1010,6 +1110,7 @@ function renderJobs() {
   const key = JSON.stringify([
     jobs.length,
     counts,
+    restricted,
     hasCancelled,
     jobFilter,
     visible.length,
@@ -1018,11 +1119,13 @@ function renderJobs() {
   if (key === jobsSignature) return;
   $("jobs-count").textContent = visible.length;
   $("jobs-caption").textContent =
-    bookCount(visible.length) +
-    (jobFilter === "all" ? "" : " по фильтру") +
-    " · " +
-    fileCount(jobs.length) +
-    " всего";
+    jobFilter === "restricted"
+      ? "Эти издания можно открыть на сайте или в приложении ЛитРес. Они не требуют повторной загрузки."
+      : bookCount(visible.length) +
+        (jobFilter === "all" ? "" : " по фильтру") +
+        " · " +
+        fileCount(stats.total) +
+        " всего";
   $("queue-summary").replaceChildren(
     ...counts.map(([label, count, detail]) => {
       const el = node("div", "queue-stat");
@@ -1035,9 +1138,14 @@ function renderJobs() {
   const empty = $("empty-jobs");
   empty.hidden = visible.length > 0;
   if (!empty.hidden) {
-    empty.querySelector("h2").textContent = jobs.length
-      ? "Нет загрузок с таким статусом"
-      : "Здесь появятся ваши загрузки";
+    empty.querySelector("h2").textContent =
+      jobs.length && jobFilter === "failed"
+        ? stats.active
+          ? "Ошибок нет. Загрузки продолжаются."
+          : "Загрузок с ошибками нет"
+        : jobs.length
+          ? "Нет загрузок с таким статусом"
+          : "Здесь появятся ваши загрузки";
     empty.querySelector("p").hidden = jobs.length > 0;
     empty.querySelector("button").hidden = jobs.length > 0;
   }
@@ -1229,7 +1337,10 @@ async function openDetail(id) {
   try {
     const book = state.books.find((b) => String(b.id) === currentDetail);
     if (!book) throw new Error("Книга не найдена в текущей библиотеке.");
-    if (!book.formatsLoaded && authorized()) {
+    if (
+      (!book.formatsLoaded || typeof book.downloadRestricted !== "boolean") &&
+      authorized()
+    ) {
       await api("loadFormats", { bookIds: [currentDetail] });
       await refresh(true);
     }
@@ -1253,7 +1364,7 @@ function renderDetail(book) {
   const root = $("detail-content");
   root.replaceChildren();
   const header = node("div", "detail-header"),
-    art = node("div", "detail-cover");
+    art = bookLink(book, "detail-cover") || node("div", "detail-cover");
   art.append(cover(book));
   header.append(art);
   const meta = node("div", "detail-meta");
@@ -1309,6 +1420,23 @@ function renderDetail(book) {
   audio.detail(root, book);
   if (book.annotation)
     root.append(node("p", "detail-annotation", book.annotation));
+  if (book.downloadRestricted) {
+    const actions = node("div", "detail-actions");
+    const link = bookLink(book, "button button-primary");
+    if (link) {
+      link.append("Открыть на ЛитРес", icon("external"));
+      actions.append(link);
+    }
+    root.append(
+      node(
+        "p",
+        "no-files-message",
+        "ЛитРес разрешает открыть это издание только на сайте или в приложении. Сохранить отдельный файл нельзя.",
+      ),
+      actions,
+    );
+    return;
+  }
   const formats = node("section", "detail-formats");
   const formatHeading = node("div", "detail-format-heading");
   formatHeading.append(node("h3", "", "Что сохранить"));
@@ -1382,13 +1510,9 @@ function renderDetail(book) {
   }
   root.append(formats);
   const actions = node("div", "detail-actions");
-  const url = safeUrl(book.url);
-  if (url) {
-    const link = node("a", "button button-outline", "На ЛитРес");
-    link.href = url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.append(icon("external"));
+  const link = bookLink(book, "button button-outline");
+  if (link) {
+    link.append("На ЛитРес", icon("external"));
     actions.append(link);
   } else actions.append(node("span"));
   const save = button(
@@ -1667,16 +1791,28 @@ async function openPreview(ids, overrides = null, scope = "selection") {
     state.destination?.type === "folder" ? state.destination.rootId : "";
   previewFolders();
   $("preview-folder-error").hidden = true;
+  const singleBook =
+    scope !== "library" && previewIds.length === 1
+      ? state.books.find((b) => String(b.id) === previewIds[0])
+      : null;
+  const scopeIcon = icon(
+    scope === "library"
+      ? "library"
+      : singleBook?.kind === "audio"
+        ? "headphones"
+        : "book",
+  );
+  const scopeLink = bookLink(singleBook, "preview-link");
+  scopeLink?.append(scopeIcon);
   $("preview-scope").replaceChildren(
-    icon(scope === "library" ? "library" : "book"),
+    scopeLink || scopeIcon,
     node(
       "span",
       "",
       scope === "library"
         ? `Вся библиотека: ${bookCount(previewIds.length)} из текущего каталога. Фильтры и выделение не влияют на бэкап.`
         : previewIds.length === 1
-          ? state.books.find((b) => String(b.id) === previewIds[0])?.title ||
-            "Одна книга"
+          ? singleBook?.title || "Одна книга"
           : `Выбрано: ${bookCount(previewIds.length)}.`,
     ),
   );
@@ -1745,12 +1881,19 @@ async function openPreview(ids, overrides = null, scope = "selection") {
 }
 function appendPreviewFiles() {
   const batch = previewFiles.slice(previewRendered, previewRendered + 200);
+  const books = new Map(state.books.map((book) => [String(book.id), book]));
   $("preview-files").append(
     ...batch.map((f) => {
+      const book = books.get(String(f.bookId)) || {
+        id: f.bookId,
+        title: f.bookTitle,
+      };
       const row = node("div", "preview-file"),
-        i = node("span"),
+        i = bookLink(book, "preview-link") || node("span"),
         desc = node("div");
-      i.append(icon(f.asset ? "info" : "file"));
+      i.append(
+        icon(f.asset ? "info" : book.kind === "audio" ? "headphones" : "book"),
+      );
       const label =
         formatLabels[f.format] ||
         { metadata: "Сведения о книге · JSON", cover: "Обложка" }[f.format] ||
@@ -1943,15 +2086,20 @@ async function updatePreview() {
       );
     const unavailable = plan.unavailable || [];
     if (unavailable.length) {
-      $("preview-unavailable").textContent =
-        `${bookCount(unavailable.length)} без доступных файлов. Они не попадут в очередь. Позже можно повторить бэкап.\n\n` +
-        unavailable
-          .map(
-            (b) =>
-              `${b.title || `Книга ${b.id}`}: ${b.reason || "выбранный формат недоступен"}`,
-          )
-          .join("\n");
-      $("preview-unavailable").hidden = false;
+      const notice = $("preview-unavailable");
+      const books = new Map(state.books.map((b) => [String(b.id), b]));
+      notice.textContent = `${bookCount(unavailable.length)} без доступных файлов. Они не попадут в очередь.\n`;
+      for (const item of unavailable) {
+        const book = books.get(String(item.id)) || item;
+        const title = bookLink(book, "unavailable-book") || node("span");
+        title.textContent = item.title || book.title || "Книга " + item.id;
+        notice.append(
+          "\n",
+          title,
+          " · " + (item.reason || "выбранный формат недоступен"),
+        );
+      }
+      notice.hidden = false;
     }
     $("enqueue-btn").disabled =
       previewChanging || !files.length || !authorized();
@@ -2325,6 +2473,8 @@ for (const [action, rpc] of Object.entries({
 }))
   actionMap[action] = async (t) =>
     withBusy(t, async () => {
+      if (rpc === "retryFailed" || rpc === "retryJob")
+        await checkRetryFolders(t.dataset.jobId ? [t.dataset.jobId] : null);
       await api(
         rpc,
         t.dataset.jobId
@@ -2457,7 +2607,7 @@ document.addEventListener("change", (event) => {
 });
 $("select-all").addEventListener("change", (event) => {
   for (const b of visibleBooks)
-    event.target.checked
+    event.target.checked && !b.downloadRestricted
       ? selected.add(String(b.id))
       : selected.delete(String(b.id));
   catalogSignature = "";

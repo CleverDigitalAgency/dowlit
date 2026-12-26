@@ -45,13 +45,15 @@ try {
     await p.goto(pathToFileURL(join(root, filename)).href);
     assert.equal(await p.locator("html").getAttribute("lang"), "ru");
     assert.equal(await p.locator("h1").count(), 1);
+    if (filename === "changes.html")
+      assert.equal(await p.title(), await p.locator("h1").innerText());
     for (const width of widths) {
       await p.setViewportSize({ width, height: width > 900 ? 850 : 760 });
       const label = filename + " " + width + "px";
       const clipped = await p.evaluate(() =>
         [
           ...document.querySelectorAll(
-            "html, .nav, .actions, .btn, .copy-row, h1, h2, h3, .guide-body, .tour-nav, .hall-links, .highlights, .hall-intro",
+            "html, .nav, .actions, .btn, .copy-row, h1, h2, h3, .guide-body, .tour-nav, .hall-links, .highlights, .hall-intro, .upgrade, .upgrade p",
           ),
         ]
           .filter((e) => e.scrollWidth > e.clientWidth + 1)
@@ -82,6 +84,11 @@ try {
     if (filename !== "index.html") continue;
     const update = p.locator("#hall");
     assert.ok((await update.innerText()).includes(version));
+    assert.ok(await p.locator("#install .upgrade").isVisible());
+    assert.match(
+      await p.locator("#install .upgrade").innerText(),
+      /chrome:\/\/extensions/,
+    );
     assert.equal(await update.locator(".highlights h3").count(), 3);
     const preview = update.locator(".hall-preview img");
     await preview.scrollIntoViewIfNeeded();

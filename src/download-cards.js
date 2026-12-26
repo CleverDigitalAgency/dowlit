@@ -18,6 +18,7 @@ const filename = (job) =>
     .split(/[\\/]/)
     .pop() || "Файл";
 function statusOf(s) {
+  if (s.onlyRestricted) return "restricted";
   if (s.completed === s.total) return "completed";
   if (s.transferring.some((j) => j.status === "downloading"))
     return "downloading";
@@ -31,6 +32,7 @@ function statusOf(s) {
 export function createDownloadCards({
   node,
   icon,
+  bookLink,
   button,
   fileCount,
   labels,
@@ -48,6 +50,12 @@ export function createDownloadCards({
     { cover: "Обложка", metadata: "Описание" }[key] ||
     key ||
     "Файл";
+  const summaryFor = (jobs, filter) =>
+    summarizeJobs(
+      filter === "restricted"
+        ? jobs.filter((j) => matchesJob(j, filter))
+        : jobs,
+    );
 
   function meter(s, name) {
     const box = node("div", "job-meter");
@@ -55,13 +63,16 @@ export function createDownloadCards({
     const status = statusOf(s);
     const label =
       labels[status] +
-      (s.failed && status !== "failed" ? " · ошибок " + s.failed : "");
+      (s.failed && status !== "failed" ? " · ошибок " + s.failed : "") +
+      (s.restricted && !s.onlyRestricted
+        ? " · только на ЛитРес " + s.restricted
+        : "");
+    line.append(node("span", "job-status " + status, label));
+    box.append(line);
+    if (s.onlyRestricted) return box;
     const value =
       s.unknown && s.total === 1 && !s.completed ? "…" : s.percent + "%";
-    line.append(
-      node("span", "job-status " + status, label),
-      node("strong", "", value),
-    );
+    line.append(node("strong", "", value));
     const track = node("div", "job-progress");
     track.setAttribute("role", "progressbar");
     track.setAttribute("aria-label", "Загрузка · " + name);
@@ -73,7 +84,7 @@ export function createDownloadCards({
     const bar = node("span");
     bar.style.width = s.percent + "%";
     track.append(bar);
-    box.append(line, track);
+    box.append(track);
     return box;
   }
   function size(s) {
@@ -86,17 +97,20 @@ export function createDownloadCards({
         : "") + formatBytes(s.bytes)
     );
   }
-  function toggle(name, key, kind, className) {
+  function toggle(host, group, name, key, kind, className) {
     const open = expanded.has(key);
+    const container = node("div", "job-disclosure");
     const trigger = button("", "", null, className);
     const arrow = icon("chevron");
     arrow.classList.add("job-chevron");
     trigger.append(arrow);
-    if (kind) {
-      const symbol = node("span", "job-file-icon");
-      symbol.append(icon(typeIcons[kind] || "library"));
-      trigger.append(symbol);
-    }
+    // The link and disclosure are separate keyboard and pointer targets.
+    const style =
+      className === "job-toggle" ? "job-file-icon" : "job-kind-icon";
+    const symbol = bookLink(group, style) || node("span", style);
+    symbol.append(icon(typeIcons[kind] || "library"));
+    container.append(trigger, symbol);
+    host.append(container);
     trigger.setAttribute("aria-expanded", String(open));
     trigger.setAttribute("aria-label", name);
     return trigger;
@@ -121,7 +135,10 @@ export function createDownloadCards({
   function actions(jobs, name, filter, inspect = false) {
     const row = node("div", "job-actions");
     const single = jobs.length === 1 ? jobs[0] : null;
-    const visible = jobs.filter((job) => matchesJob(job, filter));
+    const visible = jobs.filter(
+      (job) => job.status !== "restricted" && matchesJob(job, filter),
+    );
+    if (!visible.length) return row;
     function add(action, label, glyph, invoke) {
       const b = button("", action, glyph, "icon-button");
       b.title = label;
@@ -240,7 +257,7 @@ export function createDownloadCards({
     const byId = new Map(jobs.map((j) => [j.id, j]));
     select.onchange = () => {
       const job = byId.get(pickerIds[select.selectedIndex]);
-      if (!job) return picker.close();
+      if (!job || job.status === "restricted") return picker.close();
       const body = picker.querySelector(".job-picked");
       const summary = summarizeJobs([job]);
       body.replaceChildren(
@@ -266,7 +283,7 @@ export function createDownloadCards({
 
   function formatRow(format, filter) {
     const { jobs, folder } = format;
-    const s = summarizeJobs(jobs);
+    const s = summaryFor(jobs, filter);
     const chosen =
       jobs.find((job) => job.outputFormat)?.outputFormat || format.key;
     const label = formatName(chosen)
@@ -276,6 +293,14 @@ export function createDownloadCards({
     const info = node("div", "job-tracks");
     const top = node("div", "job-format-name");
     top.append(node("strong", "", label));
+    if (s.onlyRestricted) {
+      info.append(
+        top,
+        node("div", "job-destination", "Скачивание файла недоступно"),
+      );
+      row.append(info, meter(s, label));
+      return row;
+    }
     if (jobs.length > 1)
       top.append(node("span", "", s.completed + " из " + s.total));
     info.append(top);
@@ -347,22 +372,25 @@ export function createDownloadCards({
     const key = group.key + "/" + type.key;
     const row = node("section", "job-type");
     const name = typeNames[type.key];
-    const trigger = toggle(name, key, null, "job-type-toggle");
-    const s = summarizeJobs(type.jobs);
+    const trigger = toggle(row, group, name, key, type.key, "job-type-toggle");
+    const body = node("span", "job-type-meta");
+    const s = summaryFor(type.jobs, filter);
     const formats = [...new Set(type.formats.map((f) => formatName(f.key)))];
-    trigger.append(
-      icon(typeIcons[type.key]),
+    body.append(
       node("strong", "", name),
       node(
         "span",
         "job-type-list",
         type.key === "assets" ? "" : formats.join(" · "),
       ),
-      node("span", "job-type-count", s.completed + " из " + s.total),
+      node(
+        "span",
+        "job-type-count",
+        s.onlyRestricted ? labels.restricted : s.completed + " из " + s.total,
+      ),
     );
-    if (s.failed)
-      trigger.append(node("span", "job-error", "Ошибок " + s.failed));
-    row.append(trigger);
+    if (s.failed) body.append(node("span", "job-error", "Ошибок " + s.failed));
+    trigger.append(body);
     disclosure(row, trigger, key, () => {
       const body = node("div", "job-formats");
       for (const format of type.formats) body.append(formatRow(format, filter));
@@ -379,8 +407,15 @@ export function createDownloadCards({
     const row = node("article", "job-card");
     row.dataset.bookKey = key;
     const head = node("div", "job-heading");
-    const s = summarizeJobs(jobs);
-    const trigger = toggle(title, key, types[0]?.key || "other", "job-toggle");
+    const s = summaryFor(jobs, filter);
+    const trigger = toggle(
+      head,
+      group,
+      title,
+      key,
+      types[0]?.key || "other",
+      "job-toggle",
+    );
     const body = node("span", "job-body");
     const caption = node("strong", "job-title", title);
     caption.title = title;
@@ -394,14 +429,25 @@ export function createDownloadCards({
       node(
         "span",
         "job-meta",
-        [kinds, s.completed + " из " + s.total, size(s)]
+        (s.onlyRestricted
+          ? [kinds, "Скачивание файла недоступно"]
+          : [kinds, s.completed + " из " + s.total, size(s)]
+        )
           .filter(Boolean)
           .join(" · "),
       ),
     );
-    if (jobs.length === 1) issues(body, jobs);
+    if (jobs.length === 1 && !s.onlyRestricted) issues(body, jobs);
     trigger.append(body);
-    head.append(trigger, meter(s, title), actions(jobs, title, filter));
+    const controls = actions(jobs, title, filter);
+    if (s.onlyRestricted) {
+      const link = bookLink(group, "button button-small button-outline");
+      if (link) {
+        link.textContent = "Открыть ↗";
+        controls.append(link);
+      }
+    }
+    head.append(meter(s, title), controls);
     row.append(head);
     disclosure(row, trigger, key, () => {
       const details = node("div", "job-details");
@@ -415,7 +461,7 @@ export function createDownloadCards({
     const focus = document.activeElement;
     const owner = focus.closest(".job-card");
     const index = owner
-      ? [...owner.querySelectorAll("button")].indexOf(focus)
+      ? [...owner.querySelectorAll("button, a")].indexOf(focus)
       : -1;
     while (list.childElementCount > page.length) list.lastElementChild.remove();
     page.forEach((group, i) => {
@@ -423,6 +469,7 @@ export function createDownloadCards({
       const stamp = JSON.stringify([
         filter,
         group.title,
+        group.url,
         group.key,
         group.jobs,
       ]);
@@ -436,9 +483,11 @@ export function createDownloadCards({
       const row = [...list.children].find(
         (r) => r.dataset.bookKey === owner.dataset.bookKey,
       );
-      const next = row?.querySelectorAll("button")[index];
+      const next = row?.querySelectorAll("button, a")[index];
       const target =
-        next && next.dataset.action === focus.dataset.action
+        next &&
+        next.tagName === focus.tagName &&
+        next.dataset.action === focus.dataset.action
           ? next
           : row?.querySelector(".job-toggle");
       target?.focus({ preventScroll: true });

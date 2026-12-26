@@ -8,6 +8,8 @@ export function matchesJob(job, filter = "all") {
 
 const positive = (value) =>
   Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : 0;
+const isAsset = (job) =>
+  job.asset || job.format === "metadata" || job.format === "cover";
 
 export function summarizeJobs(jobs) {
   const summary = {
@@ -25,6 +27,12 @@ export function summarizeJobs(jobs) {
   };
   let fileProgress = 0;
   for (const job of jobs) {
+    // A catalogue entry for a read-only edition is not a transfer.
+    if (job.status === "restricted") {
+      summary.restricted = (summary.restricted || 0) + 1;
+      summary.total--;
+      continue;
+    }
     if (matchesJob(job, "active")) summary.active++;
     else if (
       ["completed", "paused", "failed", "cancelled"].includes(job.status)
@@ -45,7 +53,14 @@ export function summarizeJobs(jobs) {
     if (!size) summary.unknown++;
     fileProgress += done ? 1 : size ? Math.min(1, received / size) : 0;
   }
-  if (summary.total) {
+  if (
+    summary.restricted &&
+    summary.completed === summary.total &&
+    jobs.every((job) => job.status === "restricted" || isAsset(job))
+  ) {
+    // Previously downloaded cover art and book.json are not the book.
+    summary.onlyRestricted = true;
+  } else if (summary.total) {
     // With missing lengths, use equal weights for files. A small cover alone
     // should never make a whole audiobook look complete.
     const fraction = summary.unknown
@@ -61,7 +76,7 @@ export function summarizeJobs(jobs) {
 
 function typeOf(job, book) {
   const format = job.format;
-  if (job.asset || format === "metadata" || format === "cover") return "assets";
+  if (isAsset(job)) return "assets";
   if (/^(?:mp3(?:-\d+|-zip)?|m4a|m4b|mp4|aac|flac|opus|ogg|wav)$/i.test(format))
     return "audio";
   if (
@@ -113,6 +128,8 @@ export function groupDownloads(jobs, books = [], filter = "all") {
       hasBook && (catalog.get(key) || catalog.get(bookKey("", job.bookId)));
     const group = append(groups, key, job, () => ({
       key,
+      id: job.bookId,
+      url: book?.url,
       title: book?.title || job.bookTitle || "Книга",
       jobs: [],
       types: new Map(),
@@ -135,7 +152,13 @@ export function groupDownloads(jobs, books = [], filter = "all") {
       jobs: [],
     }));
   }
-  const result = visible(groups, filter);
+  // A cover and catalogue data do not make a service-only edition readable.
+  const result = visible(groups, filter).filter(
+    (group) =>
+      filter !== "completed" ||
+      !group.jobs.some((job) => job.status === "restricted") ||
+      group.jobs.some((job) => !isAsset(job) && job.status === "completed"),
+  );
   for (const group of result) {
     group.types = visible(group.types, filter);
     for (const type of group.types)

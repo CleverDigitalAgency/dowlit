@@ -5,6 +5,9 @@ import {
   finishAudio,
 } from "./audio-delivery.js";
 import { isCoverJob } from "./cover-source.js";
+import { downloadMime, unexpectedBookMime } from "./download-mime.js";
+import { checkBookFormat } from "./download-validation.js";
+import { htmlFromArchive } from "./html-from-archive.js";
 import {
   validateRelativePath,
   resolveFile,
@@ -208,6 +211,7 @@ function result(receipt, resumedBytes = 0) {
     path: receipt.path,
     size: receipt.outputBytes || receipt.totalBytes,
     ...receipt.details,
+    verifiedSize: receipt.verifiedSize,
     mime: receipt.mime || "",
     resumedBytes,
     receiptKey: receipt.key,
@@ -234,7 +238,9 @@ export async function inspectFolderDownload(job, root) {
       ? receipt.outputBytes || receipt.totalBytes
       : part?.size || 0,
     totalBytes: (complete && receipt.outputBytes) || receipt.totalBytes || 0,
-    ...(complete ? receipt.details : {}),
+    ...(complete
+      ? { ...receipt.details, verifiedSize: receipt.verifiedSize }
+      : {}),
     state: complete ? "complete" : "pending",
     path: receipt.path || path,
     complete,
@@ -297,6 +303,7 @@ async function commit(
     const output = prepared?.blob || part;
     receipt.crc = await crcFile(output, signal);
     receipt.outputBytes = output.size;
+    if (receipt.verifiedSize === part.size) receipt.verifiedSize = output.size;
     receipt.details = prepared?.details;
     // Never trust a matching filename. Only a durable receipt plus full CRC and
     // size may recover a file committed before the worker was stopped.
@@ -334,12 +341,9 @@ function rangeHeader(value) {
     throw failure("RANGE", "Сервер вернул некорректный диапазон байтов");
   return { start, end, total };
 }
-function validateMime(response, asset, isData) {
-  const mime = (response.headers.get("content-type") || "").toLowerCase();
-  if (
-    /text\/html|application\/xhtml/.test(mime) ||
-    (!asset && /application\/(?:[\w.+-]*\+)?json/.test(mime))
-  )
+function validateMime(response, asset, isData, htmlBook) {
+  const mime = downloadMime(response.headers.get("content-type"));
+  if (!isData && unexpectedBookMime(mime, htmlBook))
     throw failure(
       "AUTH",
       "Вместо файла получена страница входа или сообщение сервера",
@@ -414,7 +418,7 @@ export async function startFolderDownload(
         key: info.key,
         state: "pending",
         bytesCommitted: 0,
-        totalBytes: info.expectedSize,
+        totalBytes: 0,
         mime: "",
         etag: "",
         lastModified: "",
@@ -494,15 +498,12 @@ export async function startFolderDownload(
       }
     }
     let offset = part?.size || 0;
-    if (
-      (receipt.totalBytes && offset > receipt.totalBytes) ||
-      (info.expectedSize && offset > info.expectedSize)
-    )
-      throw failure("SIZE", "Временный файл больше ожидаемого размера");
     // Without an entity validator, do not combine bytes from two requests.
     if (
       offset &&
       (cover ||
+        receipt.restartRequired ||
+        (receipt.totalBytes && offset > receipt.totalBytes) ||
         (!receipt.etag && !receipt.lastModified) ||
         info.url.protocol === "data:")
     )
@@ -534,9 +535,90 @@ export async function startFolderDownload(
       onProgress({
         bytesReceived: received,
         bytesCommitted: receipt.bytesCommitted,
-        totalBytes: receipt.totalBytes || 0,
+        totalBytes: receipt.totalBytes || info.expectedSize,
         state,
       });
+    // Both a normal EOF and a confirmed 416 must pass the same checks. A
+    // pending v1 receipt can still contain the old catalogue estimate.
+    const accept = async (file) => {
+      clearTimeout(timer);
+      stop(controller.signal);
+      const html = !info.asset && job.format === "html";
+      const changed = info.expectedSize && info.expectedSize !== file.size;
+      try {
+        if (
+          !html &&
+          (await looksLikeError(
+            file,
+            info.asset,
+            info.url.protocol === "data:",
+          ))
+        )
+          throw failure(
+            "AUTH",
+            "Вместо книги получена страница входа или сообщение сервера",
+          );
+        if (changed || html) {
+          onProgress({
+            bytesReceived: file.size,
+            totalBytes: file.size,
+            stage: "Проверяем файл",
+          });
+          // LitRes also serves HTML as an inline document. Without a download
+          // disposition require the exact decoded length as well as the format.
+          if (html && !receipt.attachment && (!info.expectedSize || changed))
+            throw failure(
+              "SIZE",
+              "Не удалось подтвердить HTML-книгу. Сохраните HTML в ZIP и повторите загрузку в ту же папку.",
+            );
+          let valid;
+          try {
+            valid =
+              !info.asset && (await checkBookFormat(file, job.format, signal));
+          } catch (error) {
+            stop(signal);
+            if (error instanceof DOMException) throw error;
+            valid = false;
+          }
+          if (!valid && html)
+            throw failure(
+              "SIZE",
+              "Ответ не похож на полный текст HTML-книги. Проверьте доступные форматы на ЛитРес.",
+            );
+          if (!valid)
+            throw failure(
+              "SIZE",
+              "Не удалось подтвердить целостность файла. В каталоге " +
+                info.expectedSize +
+                " байт, получено " +
+                file.size +
+                ". Обновите библиотеку и повторите загрузку.",
+            );
+          receipt.verifiedSize = file.size;
+        }
+      } catch (error) {
+        stop(signal);
+        if (error.code === "AUTH" || error.code === "SIZE") {
+          // Never retry a rejected complete body via 416.
+          await dir.removeEntry("part.bin");
+          Object.assign(receipt, {
+            bytesCommitted: 0,
+            totalBytes: 0,
+            etag: "",
+            lastModified: "",
+          });
+          await saveReceipt(dir, receipt);
+        }
+        throw error;
+      }
+      stop(signal);
+      receipt.state = "ready";
+      receipt.bytesCommitted = receipt.totalBytes = file.size;
+      await saveReceipt(dir, receipt);
+      const completed = await finish(resumedBytes);
+      progress(file.size, "complete");
+      return completed;
+    };
     try {
       const requestHeaders = new Headers(info.asset ? {} : headers);
       for (const name of [
@@ -568,7 +650,20 @@ export async function startFolderDownload(
               "Content-Length": String(blob.size),
             },
           });
-        } else {
+        } else if (job.format === "html" && !offset) {
+          response = await htmlFromArchive(job, root, {
+            database,
+            signal: controller.signal,
+          });
+          if (response)
+            onProgress({
+              bytesReceived: 0,
+              totalBytes: job.size,
+              stage: "Восстанавливаем HTML из ZIP",
+            });
+        }
+        if (!response) {
+          stop(controller.signal);
           response = await abortable(
             fetchImpl(info.url.href, {
               headers: requestHeaders,
@@ -602,10 +697,18 @@ export async function startFolderDownload(
           "REDIRECT",
           "Сервер перенаправил загрузку. Обновите библиотеку и повторите попытку.",
         );
-      if (response.status === 401 || response.status === 403)
-        throw failure("AUTH", "Войдите в ЛитРес и обновите библиотеку", {
-          status: response.status,
-        });
+      if (response.status === 401)
+        throw failure(
+          "AUTH",
+          "Войдите в ЛитРес и обновите библиотеку (HTTP 401)",
+          { status: 401 },
+        );
+      if (response.status === 403)
+        throw failure(
+          "FORBIDDEN",
+          "ЛитРес отказал в скачивании файла (HTTP 403). Проверьте доступ к нему на странице книги.",
+          { status: 403 },
+        );
       if (response.status === 429)
         throw failure(
           "RATE_LIMIT",
@@ -625,25 +728,9 @@ export async function startFolderDownload(
         if (
           unchanged &&
           total === offset &&
-          (!receipt.totalBytes || total === receipt.totalBytes) &&
-          (!info.expectedSize || total === info.expectedSize)
+          (!receipt.totalBytes || total === receipt.totalBytes)
         ) {
-          clearTimeout(timer);
-          if (
-            await looksLikeError(
-              part,
-              info.asset,
-              info.url.protocol === "data:",
-            )
-          )
-            throw failure("AUTH", "Вместо книги получена страница входа");
-          receipt.state = "ready";
-          receipt.bytesCommitted = total;
-          receipt.totalBytes = total;
-          await saveReceipt(dir, receipt);
-          const completed = await finish(resumedBytes);
-          progress(total, "complete");
-          return completed;
+          return await accept(part);
         }
         throw failure(
           "RANGE",
@@ -654,18 +741,25 @@ export async function startFolderDownload(
         throw failure("HTTP", `Сервер вернул HTTP ${response.status}`, {
           status: response.status,
         });
+      const attachment =
+        /^\s*attachment(?:\s*;|\s*$)/i.test(
+          response.headers.get("content-disposition") || "",
+        ) ||
+        (response.status === 206 && offset > 0 && receipt.attachment);
       const mime = validateMime(
         response,
         info.asset,
         info.url.protocol === "data:",
+        !info.asset &&
+          job.format === "html" &&
+          (attachment || info.expectedSize > 0),
       );
       const contentLength = parseLength(response.headers.get("content-length"));
-      const encoding = response.headers.get("content-encoding");
-      if (
-        encoding &&
-        encoding !== "identity" &&
-        (offset || response.status === 206)
-      )
+      if (response.headers.has("content-length") && !contentLength)
+        throw failure("SIZE", "Сервер вернул пустой ответ");
+      const encoding = response.headers.get("content-encoding")?.toLowerCase();
+      const encoded = encoding && encoding !== "identity";
+      if (encoded && response.status === 206)
         throw failure(
           "RANGE",
           "Докачка с преобразованием содержимого не поддерживается",
@@ -699,16 +793,15 @@ export async function startFolderDownload(
         // A 200 response to Range is a full replacement, never an append.
         offset = 0;
         resumedBytes = 0;
-        total =
-          encoding && encoding !== "identity"
-            ? info.expectedSize
-            : contentLength || info.expectedSize;
+        if (response.headers.has("content-range"))
+          throw failure(
+            "RANGE",
+            "Вместо полного файла сервер вернул диапазон байтов",
+          );
+        // fetch decodes compressed responses. The encoded length and range
+        // validators cannot be used with the resulting decoded file.
+        total = encoded ? 0 : contentLength;
       }
-      if (info.expectedSize && total && total !== info.expectedSize)
-        throw failure(
-          "SIZE",
-          "Размер ответа отличается от размера в библиотеке",
-        );
       const handle = await dir.getFileHandle("part.bin", { create: true });
       // Clear the old version before publishing a new validator. Otherwise a
       // worker death could label the old prefix with the new response's ETag.
@@ -723,10 +816,13 @@ export async function startFolderDownload(
         ...receipt,
         state: "pending",
         bytesCommitted: offset,
-        totalBytes: total || info.expectedSize,
+        totalBytes: total,
+        restartRequired: false,
+        verifiedSize: undefined,
+        attachment,
         mime,
-        etag,
-        lastModified: modified,
+        etag: encoded ? "" : etag,
+        lastModified: encoded ? "" : modified,
         path: "",
       };
       await saveReceipt(dir, receipt);
@@ -788,38 +884,20 @@ export async function startFolderDownload(
         }
         progress(received);
       }
-      if (
-        !received ||
-        (receipt.totalBytes && received !== receipt.totalBytes) ||
-        (info.expectedSize && received !== info.expectedSize)
-      )
+      if (!received || (receipt.totalBytes && received !== receipt.totalBytes))
         throw failure(
           "SIZE",
           "Файл получен не полностью; загрузку можно продолжить",
         );
       await checkpoint(false);
-      clearTimeout(timer);
-      part = await handle.getFile();
-      if (
-        await looksLikeError(part, info.asset, info.url.protocol === "data:")
-      ) {
-        await dir.removeEntry("part.bin");
-        receipt.bytesCommitted = 0;
-        await saveReceipt(dir, receipt);
-        throw failure(
-          "AUTH",
-          "Вместо книги получена страница входа или сообщение сервера",
-        );
-      }
-      receipt.totalBytes = received;
-      receipt.state = "ready";
-      await saveReceipt(dir, receipt);
-      const completed = await finish(resumedBytes);
-      progress(received, "complete");
-      return completed;
+      return await accept(await handle.getFile());
     } catch (error) {
       if (writer) await writer.abort().catch(() => {});
       if (controller.signal.aborted) throw controller.signal.reason;
+      if (error.code === "RANGE" && resumedBytes) {
+        receipt.restartRequired = true;
+        await saveReceipt(dir, receipt);
+      }
       throw error;
     } finally {
       clearTimeout(timer);

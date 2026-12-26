@@ -41,7 +41,9 @@ async function busyBooks(rootId) {
       .filter(
         (job) =>
           job.folderRootId === rootId &&
-          (!["completed", "failed", "cancelled"].includes(job.status) ||
+          (!["completed", "failed", "restricted", "cancelled"].includes(
+            job.status,
+          ) ||
             ["pending", "processing"].includes(job.postprocess?.status)),
       )
       .map((job) => String(job.bookId)),

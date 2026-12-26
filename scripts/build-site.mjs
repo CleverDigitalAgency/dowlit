@@ -26,6 +26,7 @@ const assets = {
   "reading-room-small.webp": "site/reading-room-small.webp",
   "tour-cabinet.webp": "site/tour-cabinet.webp",
   "tour-download.png": "site/tour-download.png",
+  "tour-queue.png": "site/tour-queue.png",
   "hall-books.webp": "site/hall-books.webp",
   "hall.webp": "site/hall.webp",
   "cabinet.png": "site/cabinet.png",
@@ -136,7 +137,7 @@ function documentPage(path) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title} · Dowlit ${version}</title>
+  <title>${title.includes(version) ? title : title + " · Dowlit " + version}</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="stylesheet" href="style.css">
 </head>

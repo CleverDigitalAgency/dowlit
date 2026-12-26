@@ -226,6 +226,14 @@ test("network fallback is attempted at most once and only after direct network f
     },
   });
   await assert.rejects(denied.getAccount(), (error) => error.code === "AUTH");
+  await assert.rejects(denied.fetchBook(12), {
+    code: "FORBIDDEN",
+    status: 403,
+  });
+  await assert.rejects(denied.fetchFiles(12), {
+    code: "FORBIDDEN",
+    status: 403,
+  });
   assert.equal(fallbackCalls, 1);
 });
 

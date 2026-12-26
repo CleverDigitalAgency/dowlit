@@ -61,9 +61,38 @@ export function publicCoverUrl(value) {
   return publicUrl(value).split(/[?#]/, 1)[0];
 }
 
+// Jobs can outlive the catalogue entry. Link to the edition by art ID in
+// that case, never to a transfer URL, a search, or a similarly titled book.
+export function litresBookUrl({ id, url } = {}) {
+  if (!/^[1-9]\d*$/.test(String(id)) || !Number.isSafeInteger(Number(id)))
+    return "";
+  const origin = "https://www.litres.ru";
+  const fallback = origin + "/pages/biblio_book/?art=" + id;
+  if (!url) return fallback;
+  try {
+    const page = new URL(url, origin);
+    if (
+      ![origin, "https://litres.ru"].includes(page.origin) ||
+      page.username ||
+      page.password
+    )
+      return fallback;
+    const path = decodeURIComponent(page.pathname);
+    const match =
+      /^\/(?:book|audiobook|podcast)\/(?:[\p{L}\p{N}_-]+\/)*[\p{L}\p{N}_-]+-([1-9]\d*)\/?$/u.exec(
+        path,
+      );
+    if (match?.[1] === String(id))
+      return origin + page.pathname.replace(/\/?$/, "/");
+  } catch {
+    // A missing or obsolete public URL need not disable the link.
+  }
+  return fallback;
+}
+
 export function normalizeBook(raw, previous = {}) {
   const book = unwrap(raw);
-  const id = String(book.id ?? previous.id ?? "");
+  const id = String(book.id ?? book.art_id ?? previous.id ?? "");
   const persons = Array.isArray(book.persons) ? book.persons : [];
   // A library refresh can return only authors in persons, even though
   // the detailed book record already supplied narrators.
@@ -114,10 +143,7 @@ export function normalizeBook(raw, previous = {}) {
       })),
     genres: strings(book.genres ?? previous.genres),
     cover: publicCoverUrl(book.cover_url ?? book.cover ?? previous.cover),
-    url: publicUrl(
-      book.url ?? previous.url,
-      `https://www.litres.ru/art/${encodeURIComponent(id)}/`,
-    ),
+    url: litresBookUrl({ id, url: book.url || previous.url }),
     kind,
     duration:
       kind === "audio"
@@ -160,6 +186,16 @@ export function normalizeBook(raw, previous = {}) {
     files: Array.isArray(previous.files) ? previous.files : [],
     formatsLoaded: previous.formatsLoaded === true,
   };
+  // A full file in /files/grouped can be a reader resource. Only the
+  // edition's explicit access flag indicates whether it may be downloaded.
+  if (typeof book.is_drm === "boolean") result.downloadRestricted = book.is_drm;
+  if (result.downloadRestricted === true) {
+    result.files = [];
+    result.formats = [];
+    result.formatsLoaded = true;
+  } else if (previous.downloadRestricted === true) {
+    result.formatsLoaded = false;
+  }
   // Never propagate credentials from an imported or legacy record.
   for (const key of [
     "sid",
@@ -600,6 +636,7 @@ function bestAudio(files) {
 }
 
 export function selectFiles(book, settings = {}) {
+  if (book.downloadRestricted) return [];
   const files = (book.files || []).filter((file) => !file.fragment);
   if (settings.allFormats) return files;
   if (settings.bestAudio) return bestAudio(files);

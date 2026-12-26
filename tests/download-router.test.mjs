@@ -88,6 +88,102 @@ function setup(options = {}) {
     settle,
   };
 }
+async function failedHtml({ jobFields, transferFields, savedFields } = {}) {
+  const mime = "text/html, text/html";
+  const path = "Author/Book.html";
+  const saved = {
+    complete: true,
+    path,
+    bytesCommitted: 10,
+    totalBytes: 10,
+    verifiedSize: 10,
+    mime,
+    ...savedFields,
+  };
+  const h = setup({ inspect: saved });
+  const job = {
+    ...h.entry(),
+    path,
+    filename: "Book.html",
+    format: "html",
+    url: "https://www.litres.ru/download_book/2/3/book.html",
+    downloadId: "folder:original",
+    status: "failed",
+    error: "old error",
+    bytesReceived: 10,
+    totalBytes: 10,
+    attempts: 1,
+    ...jobFields,
+  };
+  await h.database.put("jobs", job);
+  await h.database.put("meta", {
+    key: h.router.key(job.downloadId),
+    id: job.downloadId,
+    job: { ...job },
+    state: "complete",
+    path,
+    mime,
+    bytesReceived: 10,
+    totalBytes: 10,
+    verifiedSize: 10,
+    ...transferFields,
+  });
+  return { ...h, job };
+}
+test("reconciliation repairs only an existing verified HTML file and preserves its transfer", async () => {
+  const h = await failedHtml();
+  await h.queue.reconcile();
+  const repaired = await h.database.get("jobs", h.job.id);
+  assert.equal(repaired.status, "completed");
+  assert.equal(repaired.error, null);
+  assert.equal(repaired.downloadId, h.job.downloadId);
+  assert.equal(repaired.attempts, 1);
+  assert.equal(repaired.verifiedSize, 10);
+  const file = await h.database.get("files", h.job.id);
+  assert.equal(file.localPath, h.job.path);
+  assert.equal(file.presence, "present");
+  await h.queue.reconcile();
+  assert.deepEqual(await h.database.get("jobs", h.job.id), repaired);
+  assert.equal(h.started.length + h.chromeCalls.length, 0);
+});
+test("retry checks the existing HTML again after folder access is restored", async () => {
+  for (const batch of [true, false]) {
+    const h = await failedHtml();
+    const root = h.roots.a;
+    delete h.roots.a;
+    await h.queue.reconcile();
+    assert.deepEqual(await h.database.get("jobs", h.job.id), h.job);
+    h.roots.a = root;
+    if (batch)
+      assert.deepEqual(await h.queue.controlAll("retry", "1"), { updated: 1 });
+    else await h.queue.control(h.job.id, "retry");
+    assert.equal((await h.database.get("jobs", h.job.id)).status, "completed");
+    assert.equal(h.started.length + h.chromeCalls.length, 0);
+  }
+});
+test("reconciliation never credits a failed job from a different, incomplete or unverified file", async () => {
+  for (const options of [
+    { jobFields: { accountId: "other" } },
+    { jobFields: { bytesReceived: 0 } },
+    { jobFields: { format: "pdf" } },
+    { jobFields: { status: "restricted" } },
+    { transferFields: { state: "interrupted" } },
+    { transferFields: { job: { id: "different" } } },
+    { transferFields: { verifiedSize: undefined } },
+    { transferFields: { mime: "text/html, application/json" } },
+    { savedFields: { complete: false } },
+    { savedFields: { path: "Different.html" } },
+    { savedFields: { mime: "application/json" } },
+    { savedFields: { verifiedSize: undefined } },
+    { savedFields: { bytesCommitted: 9 } },
+  ]) {
+    const h = await failedHtml(options);
+    await h.queue.reconcile();
+    assert.deepEqual(await h.database.get("jobs", h.job.id), h.job);
+    assert.equal(await h.database.get("files", h.job.id), undefined);
+    assert.equal(h.started.length + h.chromeCalls.length, 0);
+  }
+});
 test("folder jobs route to captured roots independently and record real local destinations", async () => {
   const h = setup();
   await h.queue.enqueue([h.entry("a"), h.entry("b")]);
@@ -168,11 +264,113 @@ test("worker restart inspects saved checkpoints and resumes automatically", asyn
   assert.equal((await h.database.get("jobs", job.id)).status, "completed");
   assert.equal(h.started.length, 1);
 });
+test("retry after upgrade uses the original folder and verified output size, leaving other jobs and settings alone", async () => {
+  const h = setup({
+    inspect: { bytesCommitted: 0, totalBytes: 10, complete: false },
+    start: async (job) => ({
+      path: job.path,
+      size: 12,
+      verifiedSize: 12,
+      mime: "application/zip",
+    }),
+  });
+  // A 1.8.0 transfer and its queue row survive an in-place extension update.
+  const entry = {
+    ...h.entry("a"),
+    path: "Author/Book.fb2.zip",
+    filename: "Book.fb2.zip",
+    format: "fb2.zip",
+    url: "https://www.litres.ru/download_book/2/3/book.fb2.zip",
+    extractArchives: true,
+  };
+  const id = "folder:old",
+    error = "Размер ответа отличается от размера в библиотеке";
+  await h.database.put("meta", {
+    key: h.router.key(id),
+    id,
+    job: entry,
+    state: "interrupted",
+    canResume: true,
+    error,
+  });
+  const saved = { ...h.entry("b"), status: "completed", attempts: 1 };
+  const file = {
+    key: saved.id,
+    state: "completed",
+    presence: "present",
+    localRootId: "b",
+    localPath: "Renamed.epub",
+  };
+  const waiting = { ...h.entry(), id: "other", status: "paused" };
+  await h.database.put("files", file);
+  await h.database.putMany("jobs", [
+    saved,
+    waiting,
+    {
+      ...entry,
+      status: "failed",
+      downloadId: id,
+      createdAt: new Date().toISOString(),
+      attempts: 1,
+      error: "Загрузка прервана: " + error,
+    },
+  ]);
+  Object.assign(h.settings, { queuePaused: true, queuePauseId: "p" });
+  const settings = { ...h.settings };
+  await h.queue.reconcile();
+  await h.settle();
+  assert.equal(h.started.length, 0);
+  assert.deepEqual(await h.queue.controlAll("retry", "1"), { updated: 1 });
+  await h.settle();
+  assert.equal(h.chromeCalls.length, 0);
+  assert.equal(h.started.length, 1);
+  assert.equal(h.started[0].root, h.roots.a);
+  const job = await h.database.get("jobs", entry.id);
+  assert.equal(job.status, "completed", job.error);
+  assert.equal(job.downloadId, id);
+  assert.equal(job.attempts, 2);
+  assert.equal(job.size, 10);
+  assert.equal(job.verifiedSize, 12);
+  assert.equal(job.totalBytes, 12);
+  assert.equal(job.extractArchives, true);
+  assert.equal(job.runDuringPause, undefined);
+  const result = await h.database.get("files", entry.id);
+  assert.equal(result.localRootId, entry.folderRootId);
+  assert.equal(result.localPath, entry.path);
+  assert.equal(result.size, 12);
+  assert.equal(result.localSize, 12);
+  assert.equal(result.expectedSize, 10);
+  assert.deepEqual(await h.database.get("jobs", waiting.id), waiting);
+  assert.deepEqual(await h.database.get("jobs", saved.id), saved);
+  assert.deepEqual(await h.database.get("files", saved.id), file);
+  assert.deepEqual(h.settings, settings);
+  assert.deepEqual(await h.queue.controlAll("retry", "1"), { updated: 0 });
+  await h.settle();
+  assert.equal(h.started.length, 1);
+});
+test("failed verification stays failed across reconciliation and permits one attempt per retry", async () => {
+  const h = setup({
+    start: async () => {
+      throw new Error("Файл получен не полностью");
+    },
+  });
+  const job = h.entry();
+  await h.queue.enqueue([job]);
+  await h.settle();
+  await h.queue.controlAll("retry", "1");
+  await h.settle();
+  await h.queue.reconcile();
+  await h.settle();
+  assert.equal(h.started.length, 2);
+  assert.equal((await h.database.get("jobs", job.id)).status, "failed");
+  assert.equal(await h.database.get("files", job.id), undefined);
+});
 test("completion before saving queue download ID recovers without downloading twice", async () => {
   const h = setup({
     inspect: {
-      bytesCommitted: 10,
-      totalBytes: 10,
+      bytesCommitted: 9,
+      totalBytes: 9,
+      verifiedSize: 9,
       path: "Author/Book.epub",
       complete: true,
       mime: "application/epub+zip",
@@ -195,6 +393,8 @@ test("completion before saving queue download ID recovers without downloading tw
   await h.queue.reconcile();
   await h.settle();
   assert.equal((await h.database.get("jobs", job.id)).status, "completed");
+  assert.equal((await h.database.get("jobs", job.id)).verifiedSize, 9);
+  assert.equal((await h.database.get("files", job.id)).localSize, 9);
   assert.equal(h.started.length, 0);
 });
 test("physical checks distinguish missing files, known roots and unavailable permissions", async () => {

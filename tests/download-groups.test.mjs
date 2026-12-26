@@ -202,3 +202,50 @@ test("unknown lengths use file fractions, completed lengths can be inferred, and
     99,
   );
 });
+
+test("a restricted book with saved artwork and metadata is not a finished book or a failed transfer", () => {
+  const jobs = [
+    job(1, "pdf", "restricted", { size: 52594362, bytesReceived: 4000 }),
+    job(2, "cover", "completed", { size: 400 }),
+    job(3, "metadata", "completed", { size: 100 }),
+  ];
+  const summary = summarizeJobs(jobs);
+  assert.equal(summary.onlyRestricted, true);
+  assert.equal(summary.restricted, 1);
+  assert.equal(summary.completed, 2);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.bytes, 500);
+  assert.equal(summary.received, 500);
+  assert.equal(summary.percent, 0);
+  assert.deepEqual(groupDownloads(jobs, books, "completed"), []);
+  assert.deepEqual(groupDownloads(jobs, books, "failed"), []);
+  assert.deepEqual(groupDownloads(jobs, books, "active"), []);
+  const [book] = groupDownloads(jobs, books, "restricted");
+  assert.deepEqual(keys(book.types), ["text"]);
+  const blocked = summarizeJobs(book.types[0].jobs);
+  assert.equal(blocked.total, 0);
+  assert.equal(blocked.onlyRestricted, true);
+  assert.equal(blocked.percent, 0);
+});
+
+test("mixed availability counts only downloadable files towards progress and retry", () => {
+  const jobs = [
+    job(1, "epub", "restricted"),
+    job(2, "pdf", "failed", { size: 200 }),
+    job(3, "m4b", "completed", { size: 800 }),
+  ];
+  const summary = summarizeJobs(jobs);
+  assert.equal(summary.restricted, 1);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.unknown, 0);
+  assert.equal(summary.percent, 80);
+  assert.equal(summary.failed, 1);
+  const [failed] = groupDownloads(jobs, books, "failed");
+  assert.deepEqual(keys(failed.types[0].formats), ["pdf"]);
+  const [restricted] = groupDownloads(jobs, books, "restricted");
+  assert.deepEqual(keys(restricted.types[0].formats), ["epub"]);
+  jobs[1].status = "completed";
+  assert.equal(summarizeJobs(jobs).percent, 100);
+  assert.ok(!summarizeJobs(jobs).onlyRestricted);
+});

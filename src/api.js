@@ -216,6 +216,15 @@ export function createApiClient({
               "Не удалось подключиться к ЛитРес. Проверьте соединение и повторите попытку",
             );
         }
+        if (
+          result.status === 403 &&
+          new URL(url).pathname.includes("/api/arts/")
+        )
+          throw new ApiError(
+            "FORBIDDEN",
+            "ЛитРес ограничил доступ к данным этой книги (HTTP 403). Проверьте её страницу.",
+            { status: 403 },
+          );
         if (result.status === 401 || result.status === 403)
           throw new ApiError(
             "AUTH",

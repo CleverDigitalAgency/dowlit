@@ -42,6 +42,8 @@ try {
   });
   await page.goto(origin + "/src/library.html?demo=1");
   const el = (s) => page.locator(s);
+  await el("#books .book-card").first().waitFor();
+  assert.equal(await el("#books a.litres-link").count(), 0);
   const input = (mode) => el('input[name="previewMode"][value="' + mode + '"]');
   const check = async (mode, count) => {
     await input(mode).check();

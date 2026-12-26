@@ -78,12 +78,14 @@ async function harness(options = {}) {
       },
       fetchBook: async (id) => ({
         id,
+        is_drm: options.restricted,
         title: `Book ${id}`,
         art_type: 0,
         cover_url: "https://www.litres.ru/cover.jpg",
       }),
     },
     queue: {
+      syncRestrictions: async () => {},
       checkFiles: async () => {},
       enqueue: async (files) => {
         queued.push(...structuredClone(files));
@@ -160,6 +162,39 @@ test("simultaneous forced and normal format refresh share one owner-bound API fl
   const results = await Promise.all([first, second, third]);
   assert.equal(h.requests.length, 1);
   assert.ok(results.every(([value]) => value.files.length === 2));
+});
+
+test("protected editions are excluded before file lookup, even with stale full variants and all-formats backup", async () => {
+  const h = await harness({
+    restricted: true,
+    settings: { saveCover: true, saveMetadata: true },
+  });
+  await h.database.put("books", book());
+  for (const refreshFormats of [false, true]) {
+    const plan = await h.planDownload(
+      ["10"],
+      { allFormats: true },
+      { refreshFormats },
+    );
+    assert.deepEqual(plan.files, []);
+    assert.match(plan.unavailable[0].reason, /Только на ЛитРес/);
+    assert.deepEqual(h.requests, []);
+  }
+  const row = await h.database.get("books", "1:10");
+  assert.equal(row.downloadRestricted, true);
+  assert.deepEqual(row.files, []);
+  assert.deepEqual(
+    core.selectFiles(
+      { ...book(), downloadRestricted: true },
+      { allFormats: true },
+    ),
+    [],
+  );
+  assert.equal(core.normalizeBook({ id: 10 }, row).downloadRestricted, true);
+  assert.equal(
+    core.normalizeBook({ id: 10, is_drm: false }, row).formatsLoaded,
+    false,
+  );
 });
 
 test("no matching audio format never queues a stray cover or book.json", async () => {

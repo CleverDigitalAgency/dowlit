@@ -131,6 +131,19 @@ test("missing archives and failed extraction produce recoverable job errors", as
   );
 });
 
+test("auto extraction uses verified download length, still rejects a later replacement", async () => {
+  const h = harness();
+  h.job.size = 12345;
+  h.job.verifiedSize = new Blob(["zip fixture"]).size;
+  await processPendingJobs(h.config);
+  assert.equal(h.job.postprocess.status, "completed");
+  const changed = harness();
+  changed.job.size = h.job.verifiedSize;
+  changed.job.verifiedSize = h.job.verifiedSize + 1;
+  await processPendingJobs(changed.config);
+  assert.equal(changed.job.postprocess.status, "failed");
+});
+
 test("replaced archive of different size is not extracted automatically", async () => {
   const h = harness({
     extract: async () => {

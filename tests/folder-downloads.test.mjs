@@ -235,7 +235,7 @@ test("404, auth and 429 preserve actionable status and never retry automatically
     [404, "HTTP"],
     [500, "HTTP"],
     [401, "AUTH"],
-    [403, "AUTH"],
+    [403, "FORBIDDEN"],
     [429, "RATE_LIMIT"],
   ]) {
     let calls = 0;
@@ -624,4 +624,289 @@ test("folder cover keeps the original JPEG, omits account headers and does not f
       credentials: "omit",
     },
   ]);
+});
+
+import { zipSync } from "../src/vendor/fflate.js";
+import { mp4Box } from "../src/metadata-mp4.js";
+
+const zipped = (name) =>
+  zipSync(
+    { [name]: encoder.encode("<FictionBook>test</FictionBook>") },
+    { level: 0 },
+  );
+const audiobook = new Blob([
+  mp4Box("ftyp", encoder.encode("M4B isom")),
+  mp4Box("moov", mp4Box("trak", mp4Box("mdia", new Uint8Array(12)))),
+  mp4Box("mdat", new Uint8Array(4096)),
+]);
+const changedBook = (format, size) =>
+  job({ format, size, path: "Author/Book/book." + format });
+const binary = (blob, headers = {}, status = 200) =>
+  new Response(blob, {
+    status,
+    headers: {
+      "content-length": String(blob.size),
+      "content-type": "application/octet-stream",
+      etag: '"same"',
+      ...headers,
+    },
+  });
+
+test("changed representations are verified, measured and recovered via the original v1 receipt", async () => {
+  for (const [format, bytes] of [
+    ["m4b", audiobook],
+    ["m4a", audiobook],
+    ["fb2.zip", zipped("book.fb2")],
+    ["rtf.zip", zipped("book.rtf")],
+    ["html.zip", zipped("book.htm")],
+    ["epub", zipped("META-INF/container.xml")],
+    ["ios.epub", zipped("META-INF/container.xml")],
+    ["fb3", zipped("fb3/body.xml")],
+    ["pdf", "%PDF-1.4\nbody\n%%EOF\n"],
+    ["a6.pdf", "%PDF-1.5\n%%EOF"],
+    ["a4.pdf", "%PDF-1.7\n%%EOF\n"],
+    [
+      "mp3-128",
+      new Blob(
+        Array.from({ length: 4 }, () => {
+          const frame = new Uint8Array(417);
+          frame.set([255, 251, 144, 0]);
+          return frame;
+        }),
+      ),
+    ],
+  ]) {
+    const data = new Blob([bytes]);
+    const target = root();
+    const current = changedBook(
+      format,
+      data.size + (format === "m4b" ? 41 : -7),
+    );
+    await assert.rejects(
+      startFolderDownload(current, target, {
+        fetchImpl: async () => new Response("", { status: 503 }),
+      }),
+      { code: "HTTP" },
+    );
+    const old = await stored(target);
+    old.totalBytes = current.size; // v1.8.0 stored the estimate before reading.
+    temp(target).children.get("receipt.json").data = new Blob([
+      JSON.stringify(old),
+    ]);
+    const result = await startFolderDownload(current, target, {
+      fetchImpl: async () => binary(data),
+    });
+    assert.equal(result.size, data.size, format);
+    assert.equal(result.verifiedSize, data.size);
+    const saved = await inspectFolderDownload(current, target);
+    assert.equal(saved.complete, true);
+    assert.equal(saved.verifiedSize, data.size);
+    const recovered = await startFolderDownload(current, target, {
+      fetchImpl: async () => assert.fail("Already verified"),
+    });
+    assert.equal(recovered.path, result.path);
+    assert.equal(recovered.verifiedSize, data.size);
+  }
+});
+
+test("a bad ZIP, unexpected format or truncated MP4 cannot poison the next retry", async () => {
+  const broken = zipped("book.fb2");
+  broken[38] ^= 1; // stored entry body, central directory still intact
+  for (const [format, bytes] of [
+    ["fb2.zip", broken],
+    ["fb2.zip", zipped("other.pdf")],
+    ["fb2.zip", zipped("book.fb2").slice(0, -4)],
+    ["m4b", audiobook.slice(0, -15)],
+    ["m4b", mp4Box("ftyp", encoder.encode("M4B isom"))],
+    ["pdf", "%PDF-1.4\nbroken"],
+    ["rtf.zip", "not a book"],
+    ["mp3-128", "ID3"],
+  ]) {
+    const target = root();
+    const current = changedBook(format, 100000);
+    const data = new Blob([bytes]);
+    await assert.rejects(
+      startFolderDownload(current, target, {
+        checkpointBytes: data.size,
+        fetchImpl: async () => binary(data),
+      }),
+      { code: "SIZE" },
+    );
+    assert(!target.children.has("Author"));
+    assert.equal(
+      (await inspectFolderDownload(current, target)).bytesCommitted,
+      0,
+    );
+    assert.equal(temp(target).children.has("part.bin"), false);
+    if (format === "m4b") {
+      const good = await startFolderDownload(current, target, {
+        fetchImpl: async (_, { headers }) => {
+          assert.equal(headers.get("range"), null);
+          return binary(audiobook);
+        },
+      });
+      assert.equal(good.size, audiobook.size);
+    }
+  }
+});
+
+test("HTTP byte counts are binding, decoded or chunked downloads use actual bytes", async () => {
+  const current = changedBook("m4b", 1000);
+  for (const headers of [
+    { "content-length": "0" },
+    { "content-length": String(audiobook.size + 1) },
+    { "content-length": String(audiobook.size - 1) },
+  ]) {
+    const target = root();
+    await assert.rejects(
+      startFolderDownload(current, target, {
+        fetchImpl: async () => binary(audiobook, headers),
+      }),
+      { code: "SIZE" },
+    );
+    assert.equal(target.children.has("Author"), false);
+  }
+  for (const headers of [
+    {},
+    { "content-encoding": "gzip", "content-length": "143" },
+  ]) {
+    const output = await startFolderDownload(current, root(), {
+      fetchImpl: async () => new Response(audiobook, { headers }),
+    });
+    assert.equal(output.verifiedSize, audiobook.size);
+  }
+});
+
+test("changed-size M4B can resume beyond the catalogue estimate with 206 or confirmed 416", async () => {
+  for (const offset of [2048, audiobook.size]) {
+    const target = root();
+    const current = changedBook("m4b", 300);
+    const abort = new AbortController();
+    await assert.rejects(
+      startFolderDownload(current, target, {
+        fetchImpl: async () => binary(audiobook),
+        checkpointBytes: offset,
+        signal: abort.signal,
+        onProgress: (p) => {
+          if (p.bytesCommitted >= offset) abort.abort();
+        },
+      }),
+      { name: "AbortError" },
+    );
+    const result = await startFolderDownload(current, target, {
+      fetchImpl: async (_, { headers }) => {
+        assert.equal(headers.get("range"), "bytes=" + offset + "-");
+        assert.equal(headers.get("if-range"), '"same"');
+        return offset === audiobook.size
+          ? binary(new Blob(), { "content-range": "bytes */" + offset }, 416)
+          : binary(
+              audiobook.slice(offset),
+              {
+                "content-range":
+                  "bytes " +
+                  offset +
+                  "-" +
+                  (audiobook.size - 1) +
+                  "/" +
+                  audiobook.size,
+              },
+              206,
+            );
+      },
+    });
+    assert.equal(result.resumedBytes, offset);
+    assert.equal(result.verifiedSize, audiobook.size);
+  }
+});
+
+test("a changed entity cannot be appended and the following retry requests a full replacement", async () => {
+  const target = root();
+  await interrupted(target);
+  await assert.rejects(
+    startFolderDownload(job(), target, {
+      fetchImpl: async () =>
+        response("", {
+          status: 416,
+          headers: { "content-range": "bytes */4", etag: '"new"' },
+        }),
+    }),
+    { code: "RANGE" },
+  );
+  const result = await startFolderDownload(job(), target, {
+    fetchImpl: async (_, { headers }) => {
+      assert.equal(headers.get("range"), null);
+      return response("ABCDEFGHIJ");
+    },
+  });
+  assert.equal(result.resumedBytes, 0);
+  assert.equal(await read(target, result.path), "ABCDEFGHIJ");
+});
+
+test("duplicate HTML headers are normalized without accepting conflicting types or login pages", async () => {
+  const load = (page, type) =>
+    startFolderDownload(
+      changedBook("html", encoder.encode(page).length),
+      root(),
+      {
+        fetchImpl: async () => {
+          const result = response(page, {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+          result.headers.append("content-type", type);
+          return result;
+        },
+      },
+    );
+  const book = "<html><body>Глава 1</body></html>";
+  const result = await load(book, "TEXT/HTML");
+  assert.equal(result.mime, "text/html");
+  assert.equal(result.verifiedSize, encoder.encode(book).length);
+  await assert.rejects(load("<html><form>Login</form></html>", "text/html"));
+  await assert.rejects(load(book, "application/pdf"));
+  await assert.rejects(load(book, "application/problem+json"));
+});
+
+test("inline HTML requires exact decoded length and a complete static document", async () => {
+  const headers = { "content-type": "text/html; charset=utf-8" };
+  const body = "<html><body>Глава 1</body></html>";
+  const load = (page, size = encoder.encode(page).length) =>
+    startFolderDownload(changedBook("html", size), root(), {
+      fetchImpl: async () => response(page, { headers }),
+    });
+  assert.equal((await load(body)).verifiedSize, encoder.encode(body).length);
+  for (const page of [
+    "<html><form>Log in</form></html>",
+    '<html><meta http-equiv="refresh" content="0"></html>',
+    '<html><input type="password"></html>',
+    "<html><script>bad()</script></html>",
+    "<html><body>part",
+  ])
+    await assert.rejects(load(page));
+  await assert.rejects(load(body, 0));
+  await assert.rejects(load(body, 5000));
+});
+
+test("changed HTML requires an explicit book attachment, complete document and no login form", async () => {
+  const current = changedBook("html", 5000);
+  const page = "<html><body>Book text</body></html>";
+  const headers = {
+    "content-type": "text/html",
+    "content-disposition": 'attachment; filename="book.html"',
+  };
+  const result = await startFolderDownload(current, root(), {
+    fetchImpl: async () => response(page, { headers }),
+  });
+  assert.equal(result.verifiedSize, page.length);
+  for (const body of [
+    response(page, { headers: { "content-type": "text/html" } }),
+    response("<html><body>Book...", { headers }),
+    response("<html><form>login</form></html>", { headers }),
+    response("<html><script>bad</script></html>", { headers }),
+  ]) {
+    const target = root();
+    await assert.rejects(
+      startFolderDownload(current, target, { fetchImpl: async () => body }),
+    );
+    assert.equal(target.children.has("Author"), false);
+  }
 });

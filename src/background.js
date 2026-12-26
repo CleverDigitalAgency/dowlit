@@ -285,16 +285,21 @@ const ready = (async () => {
   await schedule();
   await queue.reconcile();
   await updateBadge();
-  if (account)
-    void authorize(account.id).catch(async (error) => {
-      if (error.name === "AbortError") return;
-      backgroundError = error.message;
-      if (error.code === "AUTH" || error.code === "AUTH_MISMATCH")
-        await pauseAll().catch((pauseError) => {
-          backgroundError = `${error.message} ${pauseError.message}`;
-        });
-      changed();
-    });
+  if (account) {
+    const owner = account;
+    void authorize(owner.id)
+      .then(() => reviewDeniedDownloads(owner))
+      .catch(async (error) => {
+        if (account?.id !== owner.id) return;
+        if (error.name === "AbortError") return;
+        backgroundError = error.message;
+        if (error.code === "AUTH" || error.code === "AUTH_MISMATCH")
+          await pauseAll().catch((pauseError) => {
+            backgroundError = `${error.message} ${pauseError.message}`;
+          });
+        changed();
+      });
+  }
 })().catch((error) => {
   backgroundError = error.message;
 });
@@ -343,18 +348,35 @@ async function loadFormats(ids, { force = false, owner, signal } = {}) {
     assertPlanOwner(owner);
     if (!book) return null;
     if (formatFlights.has(key)) return formatFlights.get(key);
-    if (!force && book.formatsLoaded) return correctAudioFormats(book);
+    const cached = !force && book.formatsLoaded;
+    if (cached && typeof book.downloadRestricted === "boolean")
+      return correctAudioFormats(book);
     const flight = (async () => {
-      const [raw, meta] = await Promise.all([
-        api.fetchFiles(id, { signal }),
-        api.fetchBook(id, { signal }),
-      ]);
+      // Check the edition before asking for file variants. Protected titles
+      // can still list a full PDF/EPUB alongside the sample.
+      const meta = await api.fetchBook(id, { signal });
+      assertPlanOwner(owner);
+      if (String(meta.id ?? meta.art_id) !== id)
+        throw new Error("ЛитРес вернул данные другого издания.");
+      const restricted =
+        typeof meta.is_drm === "boolean"
+          ? meta.is_drm
+          : book.downloadRestricted;
+      const raw =
+        !restricted && !cached ? await api.fetchFiles(id, { signal }) : null;
       assertPlanOwner(owner);
       const latest = await db.get("books", key);
       assertPlanOwner(owner);
       if (!latest) return null;
-      const files = normalizeFiles(raw);
-      const normalized = normalizeBook(meta, latest);
+      const normalized = normalizeBook(
+        cached ? { id, is_drm: meta.is_drm } : meta,
+        latest,
+      );
+      const files = normalized.downloadRestricted
+        ? []
+        : raw
+          ? normalizeFiles(raw)
+          : correctAudioFormats(latest).files || [];
       const result = {
         ...normalized,
         ...Object.fromEntries(
@@ -381,6 +403,11 @@ async function loadFormats(ids, { force = false, owner, signal } = {}) {
       };
       await db.put("books", result);
       assertPlanOwner(owner);
+      if (
+        Boolean(latest.downloadRestricted) !==
+        Boolean(result.downloadRestricted)
+      )
+        await queue.syncRestrictions(owner.id, [result]);
       return result;
     })();
     formatFlights.set(key, flight);
@@ -398,6 +425,47 @@ async function loadFormats(ids, { force = false, owner, signal } = {}) {
     changed();
   }
   return results;
+}
+
+// Older versions used one error string for expired sessions and denied files.
+// Only probe affected editions. A failed lookup is never evidence of DRM.
+async function reviewDeniedDownloads(owner, selected) {
+  assertPlanOwner(owner);
+  const jobs = await db.all("jobs", owner.id);
+  const denied = new Set(
+    jobs
+      .filter(
+        (job) =>
+          job.status === "failed" &&
+          !job.asset &&
+          job.bookId &&
+          (!selected || selected.has(job.id)),
+      )
+      .map((job) => String(job.bookId)),
+  );
+  if (!denied.size) return;
+  const books = await db.all("books", owner.id);
+  const candidates = books.filter((book) => denied.has(String(book.id)));
+  await queue.syncRestrictions(
+    owner.id,
+    candidates.filter((b) => b.downloadRestricted),
+  );
+  for (const book of candidates) {
+    if (
+      typeof book.downloadRestricted === "boolean" ||
+      account?.id !== owner.id
+    )
+      continue;
+    try {
+      await loadFormats([book.id], { owner });
+    } catch (error) {
+      if (
+        error.name === "AbortError" ||
+        ["AUTH", "AUTH_MISMATCH", "RATE_LIMIT", "NETWORK"].includes(error.code)
+      )
+        break;
+    }
+  }
 }
 
 function enrichLibrary() {
@@ -436,7 +504,10 @@ function startSync() {
   if (!owner) throw new Error("Сначала подключите аккаунт ЛитРес");
   void synchronizer
     .run(owner)
-    .then(() => {
+    .then(async () => {
+      if (account?.id !== owner.id) return;
+      await queue.syncRestrictions(owner.id, await db.all("books", owner.id));
+      await reviewDeniedDownloads(owner);
       if (account?.id === owner.id) void enrichLibrary();
     })
     .catch((error) => {
@@ -527,7 +598,9 @@ async function getState() {
     ).length;
     const bookJobs = jobsByBook.get(book.id) || [];
     let status = "pending";
-    if (selected.length && saved === selected.length) status = "downloaded";
+    if (book.downloadRestricted) status = "restricted";
+    else if (selected.length && saved === selected.length)
+      status = "downloaded";
     else if (bookJobs.some((job) => job.status === "failed")) status = "failed";
     else if (missing) status = "missing";
     else if (saved) status = "partial";
@@ -576,7 +649,7 @@ async function getState() {
       ).length,
       failed: jobs.filter((j) => j.status === "failed").length,
     },
-    version: "1.8.0",
+    version: "1.8.3",
   };
 }
 let nextPlanCleanupAt = 0;
@@ -823,8 +896,9 @@ async function planDownload(
         unavailable.push({
           id,
           title: book.title,
-          reason:
-            "Выбранного формата нет. Откройте книгу и выберите доступный формат.",
+          reason: book.downloadRestricted
+            ? "Только на ЛитРес. Издание доступно на сайте или в приложении без скачивания файла."
+            : "Выбранного формата нет. Откройте книгу и выберите доступный формат.",
         });
         continue;
       }
@@ -1530,6 +1604,22 @@ async function handleRequest(request) {
       request.planId,
       request.makeDefault === true,
     );
+  if (
+    action === "retryFailed" ||
+    action === "retryJob" ||
+    (action === "controlJobs" &&
+      request.command === "retry" &&
+      Array.isArray(request.ids))
+  ) {
+    const owner = await requireAccount();
+    await reviewDeniedDownloads(
+      owner,
+      action === "retryFailed"
+        ? null
+        : new Set(action === "retryJob" ? [request.id] : request.ids),
+    );
+    assertPlanOwner(owner);
+  }
   if (["cancelJob", "retryJob", "pauseJob", "resumeJob"].includes(action)) {
     await queue.control(request.id, action.replace("Job", ""));
     return {};

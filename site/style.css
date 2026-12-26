@@ -701,6 +701,7 @@ dialog::backdrop {
   gap: 12px;
   font-size: clamp(18px, 1.4vw, 21px);
   margin-bottom: 10px;
+  overflow-wrap: anywhere;
   text-wrap: balance;
 }
 .highlights svg {
@@ -724,6 +725,22 @@ dialog::backdrop {
 }
 .installation .btn {
   margin-top: 32px;
+}
+.upgrade {
+  margin-top: 26px;
+  border-top: 1px solid var(--rule);
+  padding-top: 22px;
+  text-wrap: pretty;
+}
+.upgrade h3 {
+  margin-bottom: 8px;
+  text-wrap: balance;
+}
+.installation .upgrade p {
+  font-size: 16px;
+}
+.upgrade strong {
+  color: var(--ink);
 }
 .steps {
   list-style: none;

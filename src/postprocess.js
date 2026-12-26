@@ -103,7 +103,9 @@ export async function processPendingJobs({
           "Архив не найден в подключённой папке. Выберите папку LitRes внутри загрузок Chrome или перенесите архив туда.",
         );
       const archive = await handle.getFile();
-      const expectedSize = Number(job.size || job.totalBytes);
+      const expectedSize = Number(
+        job.verifiedSize || job.size || job.totalBytes,
+      );
       if (expectedSize > 0 && archive.size !== expectedSize)
         throw new Error(
           "Размер архива изменился после скачивания. Проверьте файл в локальной библиотеке.",

@@ -81,7 +81,11 @@ export const db = {
       }
       visit("jobs", (cursor, job) => {
         if (job.folderRootId !== rootId) return;
-        if (!["completed", "failed", "cancelled"].includes(job.status)) {
+        if (
+          !["completed", "failed", "restricted", "cancelled"].includes(
+            job.status,
+          )
+        ) {
           blocked = new Error(
             "У папки есть незавершённые загрузки. Завершите или отмените их в разделе «Загрузки» соответствующего аккаунта.",
           );

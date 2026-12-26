@@ -24,6 +24,13 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("download", () => errors.push("Unexpected download"));
   const origin = "https://dowlit.invalid";
+  // Intercept the new tab's first request before it has a Page handler.
+  await page.context().route("https://www.litres.ru/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<title>ЛитРес</title>",
+    }),
+  );
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (
@@ -55,8 +62,36 @@ try {
     }));
     const listeners = new Set();
     let queuePaused = true;
+    const books = [];
     const refresh = () => {
       for (const listener of listeners) listener({ event: "stateChanged" });
+    };
+    window.loadBookPage = () => {
+      books.push({
+        id: "10000",
+        title: "Книга 0",
+        kind: "audio",
+        url: "/audiobook/test/test-10000/",
+        authors: ["Тестовый автор"],
+        formatsLoaded: true,
+        downloadRestricted: false,
+        isNew: true,
+        favorite: true,
+      });
+      refresh();
+    };
+    window.addTextBook = () => {
+      books.push({
+        id: "10001",
+        title: "Рассказ у моря",
+        authors: ["Тестовый автор"],
+        kind: "text",
+        url: "/book/test/story-10001/?from=test",
+        formatsLoaded: true,
+        downloadRestricted: false,
+        status: "downloaded",
+      });
+      refresh();
     };
     window.setQueue = (statuses) => {
       jobs.splice(
@@ -70,12 +105,22 @@ try {
       }
       refresh();
     };
+    window.restrictBook = () => {
+      Object.assign(
+        books.find((b) => b.id === "10001"),
+        {
+          downloadRestricted: true,
+          status: "restricted",
+        },
+      );
+      refresh();
+    };
     window.unpause = () => {
       queuePaused = false;
       refresh();
     };
-    window.progress = () => {
-      jobs[2].bytesReceived = 7500;
+    window.progress = (bytes = 7500) => {
+      jobs[2].bytesReceived = bytes;
       refresh();
     };
     window.showBook = (completed) => {
@@ -121,7 +166,25 @@ try {
         addListener: (fn) => listeners.add(fn),
         removeListener: (fn) => listeners.delete(fn),
       },
-      sendMessage: async ({ action, command, ids }) => {
+      sendMessage: async ({ action, command, ids, bookIds }) => {
+        if (action === "previewDownload") {
+          return {
+            ok: true,
+            data: {
+              planId: "demo",
+              accountId: "test",
+              destination: { type: "downloads" },
+              files: bookIds.map((bookId) => ({
+                bookId,
+                bookTitle: books.find((b) => b.id === bookId).title,
+                format: bookId === "10000" ? "m4b" : "epub",
+                path: "Книги/Тест/Файл",
+                size: 100,
+              })),
+              unavailable: [{ id: "10002", title: "Другая книга" }],
+            },
+          };
+        }
         if (action === "controlJobs") {
           window.lastCommand = { command, ids };
           for (const j of jobs)
@@ -135,6 +198,7 @@ try {
           ok: true,
           data: {
             account: { id: "test", label: "Тестовая библиотека" },
+            books: structuredClone(books),
             jobs: structuredClone(jobs),
             settings: { queuePaused },
           },
@@ -213,6 +277,41 @@ try {
         path: join(process.env.DOWLIT_QA, "queue-" + width + ".png"),
       });
   }
+  const bookIcon = ".job-heading a.job-file-icon";
+  const firstCard = el(".job-card").first();
+  const link = firstCard.locator(bookIcon);
+  const openPage = async (url, activate) => {
+    const [tab] = await Promise.all([
+      page.context().waitForEvent("page", { timeout: 5000 }),
+      activate(),
+    ]);
+    await tab.waitForLoadState("domcontentloaded");
+    assert.equal(tab.url(), url);
+    assert.equal(await tab.evaluate(() => window.opener), null);
+    await tab.close();
+    assert.equal(
+      await firstCard.locator(".job-toggle").getAttribute("aria-expanded"),
+      "false",
+    );
+    assert.equal(page.url(), origin + "/src/library.html#downloads");
+  };
+  assert.ok(await link.isVisible());
+  assert.equal(await link.getAttribute("target"), "_blank");
+  assert.ok(
+    await link.evaluate((a) => a.tabIndex === 0 && !a.closest("button")),
+  );
+  assert.equal(
+    await firstCard.getByRole("link", { name: /ЛитРес/i }).count(),
+    1,
+  );
+  await openPage("https://www.litres.ru/pages/biblio_book/?art=10000", () =>
+    link.click(),
+  );
+  // The catalogue may arrive later, with no change to the queue or title.
+  await page.evaluate(() => window.loadBookPage());
+  const canonical = "https://www.litres.ru/audiobook/test/test-10000/";
+  await firstCard.locator(bookIcon + '[href="' + canonical + '"]').waitFor();
+  await openPage(canonical, () => link.press("Enter"));
   await page.evaluate(() => window.unpause());
   await el("#queue-paused").waitFor({ state: "hidden" });
   await filter("active");
@@ -279,6 +378,16 @@ try {
     "Книга 2",
   ]);
   const current = el(".job-card").filter({ hasText: "Книга 2" });
+  await current.locator(bookIcon).focus();
+  await page.evaluate(() => window.progress(5000));
+  await current.locator('[role="progressbar"][aria-valuenow="50"]').waitFor();
+  assert.ok(
+    await current
+      .locator(bookIcon)
+      .evaluate(
+        (a) => a === document.activeElement && a.href.endsWith("?art=10002"),
+      ),
+  );
   await current.locator('[data-action="pause-job"]:visible').first().focus();
   await page.evaluate(() => window.progress());
   await current
@@ -296,8 +405,32 @@ try {
   assert.match(await starting.innerText(), /1\.mp3/);
   await filter("failed");
   assert.equal(await el(".job-status").textContent(), "Ошибка");
+  assert.match(
+    await el("#queue-retry-hint").innerText(),
+    /только файлы с ошибками \(1\)/,
+  );
+  assert.ok(await el("#queue-retry-hint").isVisible());
   await filter("cancelled");
   assert.equal(await el(".job-status").textContent(), "Отменено");
+  assert.ok(await el("#queue-retry-hint").isHidden());
+  await page.evaluate(() =>
+    window.setQueue(["restricted", "completed", "failed"]),
+  );
+  await filter("restricted");
+  assert.equal(await el(".job-status").textContent(), "Только на ЛитРес");
+  assert.equal(await el(".job-progress").count(), 0);
+  assert.ok(await el('[data-action="retry-failed"]').isHidden());
+  assert.equal(
+    await el(".job-heading .job-actions a").getAttribute("href"),
+    canonical,
+  );
+  assert.equal(await el(".job-heading .job-actions button").count(), 0);
+  await open(el(".job-toggle"));
+  assert.equal(await el(".job-type-count").textContent(), "Только на ЛитРес");
+  if (process.env.DOWLIT_QA)
+    await el("#downloads-view").screenshot({
+      path: join(process.env.DOWLIT_QA, "restricted-queue.png"),
+    });
   await filter("all");
   await page.evaluate(() => window.showBook(17));
   await el(".job-title").filter({ hasText: "Большая книга" }).waitFor();
@@ -349,6 +482,7 @@ try {
   ]) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ colorScheme: width === 1024 ? "light" : "dark" });
+    await el(bookIcon).click({ trial: true });
     assert.ok(
       await el(".job-card").evaluate((card) => {
         const bounds = card.getBoundingClientRect();
@@ -408,6 +542,92 @@ try {
   await el("#empty-jobs [data-route]").waitFor();
   assert.equal(await el(".job-card").count(), 0);
   assert.ok(await el("#global-error").isHidden());
+  await page.evaluate(() => window.addTextBook());
+  await page.setViewportSize({ width: 1200, height: 875 });
+  const audioBook = el('.book-card[data-book-id="10000"]');
+  const textBook = el('.book-card[data-book-id="10001"]');
+  const story = "https://www.litres.ru/book/test/story-10001/";
+  for (const route of ["new", "favorites", "library"]) {
+    await el('#navigation [data-route="' + route + '"]').click();
+    await audioBook.locator("a.kind").waitFor();
+    assert.equal(
+      await audioBook.locator("a.kind").getAttribute("href"),
+      canonical,
+    );
+  }
+  for (const mode of ["grid", "list"]) {
+    await el('[data-view="' + mode + '"]').click();
+    const badge = textBook.locator("a.kind");
+    assert.equal(await badge.getAttribute("href"), story);
+    await audioBook.locator(".book-select").check();
+    const [tab] = await Promise.all([
+      page.context().waitForEvent("page", { timeout: 5000 }),
+      badge.click(),
+    ]);
+    await tab.waitForLoadState("domcontentloaded");
+    assert.equal(tab.url(), story);
+    await tab.close();
+    assert.equal(await el("#detail-dialog").isVisible(), false);
+    assert.equal(await audioBook.locator(".book-select").isChecked(), true);
+    assert.equal(await textBook.locator(".book-select").isChecked(), false);
+    await audioBook.locator(".book-select").uncheck();
+    if (process.env.DOWLIT_QA)
+      await el("#books").screenshot({
+        path: join(process.env.DOWLIT_QA, "links-" + mode + ".png"),
+      });
+    await textBook.locator(".cover-button").click();
+    await el("#detail-content .detail-cover").waitFor();
+    assert.equal(await el(".detail-cover").getAttribute("href"), story);
+    assert.equal(await el(".detail-actions a").getAttribute("href"), story);
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 390, height: 810 });
+    await badge.click({ trial: true });
+    await page.setViewportSize({ width: 1200, height: 875 });
+  }
+  await audioBook.locator("[data-preview-id]").click();
+  await el("#preview-files a").first().waitFor();
+  assert.equal(await el("#preview-scope a").getAttribute("href"), canonical);
+  assert.equal(await el("#preview-files a").getAttribute("href"), canonical);
+  assert.equal(
+    await el("#preview-unavailable a").getAttribute("href"),
+    "https://www.litres.ru/pages/biblio_book/?art=10002",
+  );
+  await page.keyboard.press("Escape");
+  await el('[data-action="preview-library"]').click();
+  await el("#preview-files a").nth(1).waitFor();
+  assert.equal(await el("#preview-scope a").count(), 0);
+  assert.deepEqual(
+    (
+      await el("#preview-files a").evaluateAll((links) =>
+        links.map((a) => a.href),
+      )
+    ).sort(),
+    [canonical, story],
+  );
+  assert.equal(await el("button a, a button").count(), 0);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.restrictBook());
+  await textBook
+    .locator(".book-select:disabled")
+    .waitFor({ state: "attached" });
+  assert.equal(await textBook.locator("[data-preview-id]").count(), 0);
+  await el("#select-all").check();
+  assert.equal(await audioBook.locator(".book-select").isChecked(), true);
+  assert.equal(await textBook.locator(".book-select").isChecked(), false);
+  await textBook.locator(".cover-button").click();
+  await el("#detail-content .no-files-message").waitFor();
+  assert.equal(
+    await el(
+      "#detail-content [data-action=detail-backup],#detail-content [data-action=detail-preview]",
+    ).count(),
+    0,
+  );
+  assert.equal(await el(".detail-actions a").getAttribute("href"), story);
+  if (process.env.DOWLIT_QA)
+    await el("#detail-dialog").screenshot({
+      path: join(process.env.DOWLIT_QA, "restricted-detail.png"),
+    });
+  await page.keyboard.press("Escape");
   await page.goto(origin + "/src/library.html#settings");
   const renderer = el("#hall-renderer");
   await renderer.waitFor();
@@ -422,7 +642,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Downloads: 3,277 jobs, filters, pagination, grouped 300-track book and live updates OK",
+    "Downloads: 3,277 jobs, book links, keyboard focus, filters, pagination, grouped 300-track book and live updates OK",
   );
 } finally {
   await browser.close();

@@ -84,6 +84,21 @@ function harness({ concurrency = 2, authorize = async () => {} } = {}) {
     },
   };
 }
+test("queued plans honor new restrictions and lifting them never restarts a transfer automatically", async () => {
+  const h = harness();
+  const row = { key: "1:2", id: "2", accountId: "1", downloadRestricted: true };
+  await h.database.put("books", row);
+  await h.queue.enqueue([h.entry(1)]);
+  await h.settle();
+  await h.queue.controlAll("retry", "1");
+  await h.settle();
+  assert.equal((await h.database.get("jobs", "1:2:1")).status, "restricted");
+  assert.equal(h.items.size, 0);
+  await h.queue.syncRestrictions("1", [{ ...row, downloadRestricted: false }]);
+  assert.equal((await h.database.get("jobs", "1:2:1")).status, "failed");
+  assert.equal(h.items.size, 0);
+});
+
 test("queue bounds real in-flight downloads and deduplicates repeated clicks", async () => {
   const h = harness();
   const entries = Array.from({ length: 10 }, (_, i) => h.entry(i));
@@ -146,6 +161,36 @@ test("short successful response is failed, not recorded as downloaded", async ()
   assert.equal((await h.database.get("jobs", "1:2:1")).status, "failed");
   assert.equal(await h.database.get("files", "1:2:1"), undefined);
 });
+test("a different size needs matching folder, verified byte counts and a valid content type", async () => {
+  const h = harness();
+  const job = { ...h.entry(1), folderRootId: "books", status: "downloading" };
+  const item = {
+    id: "folder:result",
+    folderRootId: "books",
+    state: "complete",
+    bytesReceived: 8,
+    totalBytes: 8,
+    fileSize: 8,
+    verifiedSize: 8,
+    mime: "application/epub+zip",
+  };
+  const invalid = [
+    { verifiedSize: undefined },
+    { verifiedSize: 7 },
+    { folderRootId: "elsewhere" },
+    { bytesReceived: 7 },
+    { totalBytes: 9 },
+    { mime: "text/html" },
+    { mime: "text/html, text/html" },
+    { mime: "application/json" },
+  ];
+  for (const change of invalid) {
+    await h.database.put("jobs", job);
+    await h.queue.applyItem(job, { ...item, ...change });
+    assert.equal((await h.database.get("jobs", job.id)).status, "failed");
+    assert.equal(await h.database.get("files", job.id), undefined);
+  }
+});
 test("HTML login page is not a completed book", async () => {
   const h = harness();
   await h.queue.enqueue([h.entry(1)]);
@@ -157,6 +202,49 @@ test("HTML login page is not a completed book", async () => {
   });
   await h.queue.onChanged({ id: 1 });
   assert.equal((await h.database.get("jobs", "1:2:1")).status, "failed");
+});
+test("only an explicitly verified HTML book in its original folder can use text/html", async () => {
+  const h = harness();
+  const job = {
+    ...h.entry(1),
+    format: "html",
+    folderRootId: "books",
+    status: "downloading",
+  };
+  const item = {
+    id: "folder:html",
+    folderRootId: "books",
+    state: "complete",
+    bytesReceived: 10,
+    totalBytes: 10,
+    fileSize: 10,
+    verifiedSize: 10,
+    mime: "text/html; charset=utf-8",
+  };
+  for (const change of [
+    { verifiedSize: undefined },
+    { mime: "application/json" },
+    { mime: "text/html; charset=utf-8, application/json" },
+    { mime: "application/problem+json, text/html" },
+    { mime: "text/html; charset=utf-8, application/pdf" },
+    { mime: "text/html, text/html", verifiedSize: undefined },
+    { folderRootId: "other" },
+  ]) {
+    await h.database.put("jobs", job);
+    await h.queue.applyItem(job, { ...item, ...change });
+    assert.equal((await h.database.get("jobs", job.id)).status, "failed");
+    assert.equal(await h.database.get("files", job.id), undefined);
+  }
+  for (const mime of [
+    item.mime,
+    "text/html, text/html",
+    " TEXT/HTML , text/html; charset=UTF-8",
+  ]) {
+    await h.database.put("jobs", job);
+    await h.queue.applyItem(job, { ...item, mime });
+    assert.equal((await h.database.get("jobs", job.id)).status, "completed");
+    assert.equal((await h.database.get("files", job.id)).format, "html");
+  }
 });
 test("retry actually restarts the failed file and preserves its format/path", async () => {
   const h = harness();
