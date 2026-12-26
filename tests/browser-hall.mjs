@@ -14,9 +14,9 @@ const browser = await chromium.launch({
   headless: true,
   args: [
     "--disable-background-networking",
-    process.env.DOWLIT_QA_LIST
-      ? "--disable-webgl"
-      : "--enable-unsafe-swiftshader",
+    ...(process.env.DOWLIT_QA_LIST
+      ? ["--disable-webgl", "--disable-webgpu"]
+      : ["--enable-unsafe-swiftshader"]),
   ],
 });
 try {
@@ -46,11 +46,71 @@ try {
     errors.push(url.href);
     return route.abort();
   });
+  if (process.env.DOWLIT_QA_LIST) {
+    // Chrome can expose a hardware WebGPU device even with WebGL disabled.
+    await page.addInitScript(() =>
+      Object.defineProperty(navigator, "gpu", { value: undefined }),
+    );
+  }
   await page.goto(origin + "/hall/index.html#qa");
   await page.waitForSelector("body[data-ready]");
+  const jackets = await page.evaluate(async () => {
+    const { paintCover } = await import("/hall/bindings.js");
+    const { REVISION } = await import("/hall/vendor/three.module.min.js");
+    const cases = [];
+    for (const kind of ["audio", "text"]) {
+      for (const scale of [1, 2]) {
+        const w = kind === "audio" ? 497 : 270;
+        const canvas = document.createElement("canvas");
+        canvas.width = w * scale;
+        canvas.height = 380 * scale;
+        const g = canvas.getContext("2d", { willReadFrequently: true });
+        let calls = 0;
+        const original = g.measureText.bind(g);
+        g.measureText = (text) => {
+          calls++;
+          return original(text);
+        };
+        const b = {
+          kind,
+          title: "Путешествие по большой реке " + scale,
+          author: "Автор " + scale,
+        };
+        const draw = () => {
+          calls = 0;
+          g.clearRect(0, 0, canvas.width, canvas.height);
+          g.save();
+          g.scale(scale, scale);
+          paintCover(g, b, 3, w, 380);
+          g.restore();
+          return g.getImageData(0, 0, canvas.width, canvas.height).data;
+        };
+        const first = draw(),
+          cold = calls;
+        const second = draw(),
+          warm = calls;
+        b.title += " · Том второй";
+        const changed = draw();
+        cases.push({
+          cold,
+          warm,
+          same: first.every((v, i) => second[i] === v),
+          updated: changed.some((v, i) => second[i] !== v),
+        });
+      }
+    }
+    return { revision: REVISION, cases };
+  });
+  assert.equal(jackets.revision, "188");
+  for (const sample of jackets.cases)
+    assert.ok(sample.cold > 0 && !sample.warm && sample.same && sample.updated);
+  console.log(
+    "Jackets: r188, unchanged pixels at 1x and 2x, zero repeat measurements",
+  );
   assert.deepEqual(errors, []);
   const list =
     (await page.locator("body").getAttribute("data-ready")) === "list";
+  if (process.env.DOWLIT_QA_LIST) assert.ok(list, "Expected the list view");
   if (list) {
     assert.equal(await page.locator("#catalog .result").count(), 12);
     assert.equal(

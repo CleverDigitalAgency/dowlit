@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { writeMetadata } from "../src/metadata.js";
 const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE || "playwright"
 );
@@ -81,6 +82,10 @@ try {
   await p.waitForSelector(".texts .volume");
   await openImport();
   assert.equal(await p.isChecked("#import-auto"), false);
+  assert.equal(
+    await p.innerText("#import-presets [aria-pressed=true]"),
+    "Как в библиотеке",
+  );
   await p.locator("#import-files").setInputFiles([
     {
       name: "Первая.txt",
@@ -167,6 +172,80 @@ try {
   await screenshot("room-import-mask");
   await commit();
   assert.equal(await read("Полки/txt/О звёздах.txt"), "Звёзды");
+
+  const frame = new Uint8Array(417);
+  frame.set([255, 251, 144, 68]);
+  const sourceAudio = await writeMetadata(
+    new Blob([frame, frame, frame]),
+    {
+      title: "Предисловие",
+      album: "Летний день",
+      artist: "С. Маяк",
+      track: "0/12",
+    },
+    { filename: "00.mp3" },
+  );
+  const input = {
+    name: "00.mp3",
+    mimeType: "audio/mpeg",
+    buffer: Buffer.from(await sourceAudio.arrayBuffer()),
+  };
+  const fb2 =
+    '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><author><first-name>Анна</first-name><last-name>Туманова</last-name></author><book-title>Река</book-title><lang>ru</lang></title-info></description><body><section><p>Тихая вода</p></section></body></FictionBook>';
+  await openImport();
+  await p
+    .locator("#import-files")
+    .setInputFiles([
+      input,
+      {
+        name: "new.fb2",
+        mimeType: "application/xml",
+        buffer: Buffer.from(fb2),
+      },
+    ]);
+  await p.waitForSelector("#import-start:enabled");
+  assert.match(
+    await p.innerText("#import-plan"),
+    /Анна Туманова\/Река\/fb2\/Река\.fb2/,
+  );
+  assert.match(
+    await p.innerText("#import-plan"),
+    /С\. Маяк\/Летний день\/mp3-128\/001 — Предисловие\.mp3/,
+  );
+  assert.equal(await p.isChecked("#import-normalize"), false);
+  await p.getByRole("button", { name: "Как есть", exact: true }).click();
+  await p.waitForSelector("#import-start:enabled");
+  assert.ok(await p.locator("#import-tags").isHidden());
+  assert.match(await p.innerText("#import-plan"), /→ 00\.mp3/);
+  await p
+    .getByRole("button", { name: "Как в библиотеке", exact: true })
+    .click();
+  await p.waitForSelector("#import-start:enabled");
+  await p.check("#import-normalize");
+  await p.waitForSelector("#import-start:enabled");
+  assert.match(await p.innerText("#import-plan"), /Теги 001\/12/);
+  await screenshot("room-import-audio");
+  await commit();
+  assert.equal(await read("Полки/Анна Туманова/Река/fb2/Река.fb2"), fb2);
+  const savedTrack = await p.evaluate(async () => {
+    let dir = await navigator.storage.getDirectory();
+    for (const name of ["Полки", "С. Маяк", "Летний день", "mp3-128"])
+      dir = await dir.getDirectoryHandle(name);
+    const copy = await (
+      await dir.getFileHandle("001 — Предисловие.mp3")
+    ).getFile();
+    const { readMetadata } = await import(
+      chrome.runtime.getURL("src/metadata.js")
+    );
+    return (await readMetadata(copy)).fields.track;
+  });
+  assert.equal(savedTrack, "001/12");
+  await openImport();
+  await p.locator("#import-files").setInputFiles(input);
+  await p.waitForSelector("#import-duplicates");
+  assert.equal(await p.isChecked("#import-normalize"), false);
+  assert.ok(await p.isDisabled("#import-start"));
+  await p.locator("#import-close").click();
 
   await openImport();
   assert.equal(await p.inputValue("#import-mask"), "");

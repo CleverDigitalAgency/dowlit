@@ -27,7 +27,7 @@
           <span class="brand-mark" aria-hidden="true">d<span>↓</span></span>
           <span class="brand-name">dowlit</span>
           <span class="version" id="app-version" title="Версия расширения"
-            >1.7.0</span
+            >1.8.0</span
           >
         </a>
         <nav id="navigation">
@@ -47,7 +47,13 @@
           </button>
           <button class="nav-item" data-route="downloads">
             <span data-icon="download"></span><span>Загрузки</span
-            ><span class="nav-count" id="nav-active" hidden>0</span>
+            ><span
+              class="nav-count"
+              id="nav-active"
+              title="В процессе и на паузе"
+              hidden
+              >0</span
+            >
           </button>
           <a
             class="nav-item"
@@ -459,9 +465,9 @@
           <section id="downloads-view" hidden>
             <div class="page-heading">
               <div>
-                <div class="eyebrow">ВАША ЛИЧНАЯ КОПИЯ</div>
+                <div class="eyebrow">ПО КНИГАМ</div>
                 <h1>Загрузки <span id="jobs-count">0</span></h1>
-                <p>Закрытие этой страницы не удаляет очередь.</p>
+                <p id="jobs-caption"></p>
               </div>
               <button
                 class="button button-outline"
@@ -475,20 +481,22 @@
               <div class="kind-tabs" role="group" aria-label="Фильтр загрузок">
                 <button data-job-filter="all" class="active">Все</button
                 ><button data-job-filter="active">В процессе</button
+                ><button data-job-filter="paused">На паузе</button
                 ><button data-job-filter="completed">Готово</button
-                ><button data-job-filter="failed">С ошибкой</button>
+                ><button data-job-filter="failed">С ошибкой</button
+                ><button data-job-filter="cancelled" hidden>Отменено</button>
               </div>
               <div class="queue-actions">
                 <button
                   class="button button-small button-outline"
                   data-action="pause-all"
                 >
-                  <span data-icon="pause"></span>Пауза</button
+                  <span data-icon="pause"></span>Пауза для всех</button
                 ><button
                   class="button button-small button-outline"
                   data-action="resume-all"
                 >
-                  <span data-icon="play"></span>Продолжить</button
+                  <span data-icon="play"></span>Продолжить все</button
                 ><button
                   class="button button-small button-outline"
                   data-action="retry-failed"
@@ -499,7 +507,13 @@
                 </button>
               </div>
             </div>
-            <div id="jobs" class="jobs-list" aria-live="polite"></div>
+            <p id="queue-paused" role="status" hidden>
+              Общая пауза включена. Можно продолжить отдельную книгу или нажать
+              «Продолжить все».
+            </p>
+            <div class="job-pages" hidden></div>
+            <div id="jobs" class="jobs-list"></div>
+            <div class="job-pages" hidden></div>
             <div id="empty-jobs" class="empty-state" hidden>
               <span class="empty-icon" data-icon="download"></span>
               <h2>Здесь появятся ваши загрузки</h2>
@@ -514,7 +528,7 @@
               <div>
                 <div class="eyebrow">УСТРОЙТЕ ВСЁ ПО-СВОЕМУ</div>
                 <h1>Настройки</h1>
-                <p>Ваши предпочтения для новых загрузок и обновлений.</p>
+                <p>Загрузки, обновления и графика 3D-зала.</p>
               </div>
             </div>
             <form id="settings-form">
@@ -558,18 +572,46 @@
                         Автор → серия → книга
                       </option>
                       <option value="author-title">Автор → книга</option>
+                      <option value="author-narrator">
+                        Автор → книга → чтец
+                      </option>
                       <option value="flat">Книга</option>
                     </select></label
                   >
                   <label
-                    >Шаблон имени скачиваемого файла<input
+                    >Имена дорожек MP3<select name="mp3Preset">
+                      <option value="">001 — Название главы или 001</option>
+                      <option value="{track:03}">001</option>
+                      <option value="{track:03} — {title}">
+                        001 — Название книги
+                      </option>
+                      <option value="{track:03} — {author} — {chapter}">
+                        001 — Автор — Глава
+                      </option>
+                      <option value="manual">Своя маска для MP3</option>
+                    </select></label
+                  >
+                  <label id="mp3-manual" hidden
+                    >Маска MP3<input
+                      name="mp3Template"
+                      maxlength="300"
+                      placeholder="{track:03} — {chapter}"
+                      spellcheck="false"
+                    />
+                    <span class="field-help"
+                      >Номер в начале нужен для сортировки по имени. Поле
+                      {chapter} берём из названия главы, если оно есть.</span
+                    ></label
+                  >
+                  <label
+                    >Имена остальных файлов<input
                       name="filenameTemplate"
                       type="text"
-                      placeholder="По умолчанию — устойчивые уникальные имена"
+                      placeholder="Название книги и расширение"
                       maxlength="300"
                       spellcheck="false"
                     /><span class="field-help"
-                      >Например: {author} — {title} — {track:03}.{ext}. Доступны
+                      >Например, {author} — {title} — {track:03}.{ext}. Доступны
                       {filename}, {format}, {bookId}, {fileId}, {year},
                       {series}, {seriesIndex}, {album}, {narrator}. Без
                       разделителей папок. Пустое поле сохраняет стандартные
@@ -579,7 +621,8 @@
                   <div class="folder-preview">
                     <span data-icon="folder"></span
                     ><code id="folder-example"
-                      >Загрузки / LitRes / Автор / Серия / Название [ID]</code
+                      >Загрузки / LitRes / Автор / Книга / mp3-128 /
+                      001.mp3</code
                     >
                   </div>
                   <div class="settings-pair">
@@ -592,6 +635,10 @@
                       </select></label
                     ><label
                       >Аудиоформат по умолчанию<select name="audioFormat">
+                        <option value="best">
+                          Лучшее аудио · MP3, M4B и M4A
+                        </option>
+                        <option value="economy">Экономный · M4B или MP3</option>
                         <option value="mp3-zip">MP3 в одном ZIP-архиве</option>
                         <option value="mp3-128">MP3 · 128 кбит/с</option>
                         <option value="mp3-64">MP3 · 64 кбит/с</option>
@@ -600,20 +647,53 @@
                       </select></label
                     >
                   </div>
+                  <p class="field-help">
+                    «Лучшее аудио» сохраняет каждый доступный формат в лучшем
+                    качестве. В экономном режиме приоритет у M4B, затем у
+                    отдельных MP3, M4A и архива.
+                  </p>
                   <fieldset class="format-fieldset">
                     <legend>Форматы электронных книг</legend>
+                    <label class="checkbox-label"
+                      ><input type="checkbox" name="allTexts" />Все доступные
+                      форматы текста</label
+                    >
                     <div id="settings-text-formats" class="format-checks"></div>
                     <span class="field-help"
                       >Будут выбраны доступные форматы из этого списка. Состав
                       файлов виден перед скачиванием.</span
                     >
                   </fieldset>
+                  <label class="toggle-row"
+                    ><span
+                      ><strong>Сравнивать MP3 с архивом</strong
+                      ><small
+                        >В режиме лучшего аудио временно скачиваем ZIP в
+                        подключённую папку. Оставляем один полный набор дорожек
+                        с лучшим битрейтом. Дополнительный трафик виден перед
+                        загрузкой.</small
+                      ></span
+                    ><input class="switch" type="checkbox" name="compareZip"
+                  /></label>
+                  <label class="toggle-row"
+                    ><span
+                      ><strong>Записывать теги аудиокниг</strong
+                      ><small
+                        >В подключённой папке добавляем автора, название, чтеца,
+                        серию, номера и обложку. В режиме полного архива
+                        оставляем исходные теги.</small
+                      ></span
+                    ><input
+                      class="switch"
+                      type="checkbox"
+                      name="writeAudioTags"
+                  /></label>
                   <label class="checkbox-label"
                     ><input type="checkbox" name="saveMetadata" />Сохранять
                     описание книги (book.json)</label
                   ><label class="checkbox-label"
-                    ><input type="checkbox" name="saveCover" />Сохранять
-                    обложку в лучшем доступном качестве</label
+                    ><input type="checkbox" name="saveCover" />Сохранять обложку
+                    в лучшем доступном качестве</label
                   ><label class="toggle-row"
                     ><span
                       ><strong>Распаковывать ZIP после скачивания</strong
@@ -681,6 +761,16 @@
                 ><span id="settings-save-status" role="status"></span>
               </div>
             </form>
+            <div class="settings-section" id="hall-settings">
+              <div class="settings-section-title">
+                <span data-icon="library"></span>
+                <div>
+                  <h2>3D-зал</h2>
+                  <p>Выбор сразу применяется во всех открытых залах.</p>
+                </div>
+              </div>
+              <div class="settings-fields" id="hall-fields"></div>
+            </div>
             <div class="settings-section">
               <div class="settings-section-title">
                 <span data-icon="database"></span>
@@ -790,6 +880,14 @@
           hidden
         ></div>
         <p id="preview-mode-help" class="preview-mode-help"></p>
+        <label id="preview-zip-switch" class="checkbox-label" hidden
+          ><input
+            type="checkbox"
+            name="previewCompareZip"
+            id="preview-compare-zip"
+          />Сравнить MP3 с ZIP и сохранить один комплект</label
+        >
+        <div id="preview-audio-note" class="notice" role="status" hidden></div>
         <div id="preview-summary" class="preview-summary"></div>
         <p id="preview-size-note" class="preview-mode-help" hidden></p>
         <div id="preview-unavailable" class="notice" hidden></div>
@@ -856,6 +954,20 @@
           </button>
         </div>
       </footer>
+    </dialog>
+    <dialog
+      id="job-picker"
+      class="confirm-dialog"
+      aria-labelledby="job-picker-title"
+    >
+      <h2 id="job-picker-title">Файлы</h2>
+      <label>Выберите файл<select aria-label="Файл загрузки"></select></label>
+      <div class="job-picked"></div>
+      <div class="dialog-footer">
+        <button class="button button-outline" data-close="job-picker">
+          Закрыть
+        </button>
+      </div>
     </dialog>
     <dialog
       id="confirm-dialog"

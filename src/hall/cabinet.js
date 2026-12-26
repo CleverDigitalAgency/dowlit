@@ -394,7 +394,7 @@ function roman(i) {
   }
   return str;
 }
-function plate(g, x, y, w, h, number, name) {
+function plate(g, x, y, w, h, number, name, write) {
   g.fillStyle = "#382112";
   g.fillRect(x, y, w, h);
   g.strokeStyle = "#d2a670";
@@ -403,7 +403,9 @@ function plate(g, x, y, w, h, number, name) {
   g.fillStyle = "#ffde94";
   g.font = name ? "bold 52px Arial" : "bold 46px Georgia";
   g.textAlign = "center";
-  g.fillText(name || roman(number), x + w / 2, y + 56, w - 62);
+  const text = name || roman(number);
+  if (write) write(text, x + w / 2, y + 56, w - 62, name ? 52 : 46);
+  else g.fillText(text, x + w / 2, y + 56, w - 62);
   for (const q of [-1, 1]) {
     g.fillStyle = "#c69947";
     g.beginPath();
@@ -577,7 +579,8 @@ export function fillSection(
       iw,
       ih,
       inset: 2,
-      paint: (g) => paintCover(g, it.b, it.seed, iw, ih, it.image),
+      paint: (g, write) =>
+        paintCover(g, it.b, it.seed, iw, ih, it.image, write),
     });
     binding(s, it, [
       (x + 2) / w,
@@ -602,6 +605,7 @@ export function fillSection(
     const iw = name ? 1010 : 340;
     prints.push({
       x: index * W,
+      atlasY: i * 80,
       y,
       z: z + 0.008,
       w: width - 0.008,
@@ -609,7 +613,7 @@ export function fillSection(
       iw,
       ih: 80,
       inset: 0,
-      paint: (g) => plate(g, 0, 0, iw, 80, index + 1, name),
+      paint: (g, write) => plate(g, 0, 0, iw, 80, index + 1, name, write),
     });
     s.panel("tag", 0, y, z + 0.008, width - 0.008, height - 0.003, 1.15, [
       0,
@@ -623,6 +627,8 @@ export function fillSection(
     items,
     prints,
     group,
+    map,
+    badge,
     dispose() {
       map.dispose();
       badge.dispose();

@@ -104,6 +104,7 @@ async function expectRows(dialog, names) {
   );
 }
 async function openFromFiles() {
+  await page.locator('[data-view="list"]').click();
   await page.locator("#local-files .local-file-row").nth(3).waitFor();
   await page.locator('.kind-tabs [data-kind="audio"]').click();
   await page.locator("#select-all-local").check();
@@ -166,6 +167,12 @@ try {
   await page.goto(src + "local.html");
   const dialog = await openFromFiles();
   await expectRows(dialog, originals);
+  await dialog.locator("#ab-close").click();
+  await dialog.waitFor({ state: "hidden" });
+  // Apply the actual rename and tag write from the book row.
+  await page.locator('[data-view="books"]').click();
+  await page.locator("#local-files .local-book-edit").click();
+  await expectRows(dialog, originals);
   await dialog.locator("#ab-order").selectOption("name");
   await dialog.locator("#ab-rename").check();
   await dialog.locator("#ab-mask").fill("Одинаковое имя.{ext}");
@@ -226,7 +233,7 @@ try {
   );
   for (const [i, name] of destinations.entries()) {
     const { fields, audio } = after.files[name];
-    assert.equal(fields.track, String(i + 1));
+    assert.equal(fields.track, String(i + 1).padStart(3, "0"));
     assert.equal(fields.album, "Зимние рассказы");
     assert.equal(fields.title, "Глава 00" + (i + 1));
     assert.equal(fields.artist, "Анна Снежная");

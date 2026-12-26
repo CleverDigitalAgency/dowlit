@@ -127,6 +127,8 @@ export const db = {
           row.key === "library-root:" + rootId ||
           row.key === "local-index:" + rootId ||
           row.key === "file-identity:" + rootId ||
+          row.key === "import-originals:" + rootId ||
+          row.key.startsWith("import-copy:" + rootId + ":") ||
           row.key.startsWith("detached-reading:" + rootId + ":") ||
           row.key.startsWith("book-info:" + rootId + ":") ||
           row.key.startsWith("book-art:" + rootId + ":") ||
@@ -135,6 +137,9 @@ export const db = {
           row.key.startsWith("progress:" + rootId + ":") ||
           row.key.startsWith("reading:" + rootId + ":") ||
           row.key.startsWith("local-tags:" + rootId + ":") ||
+          ((row.key.startsWith("audio-check:") ||
+            row.key.startsWith("result:audio-check:")) &&
+            row.folderRootId === rootId) ||
           (row.key.startsWith("plan:") && row.destination?.rootId === rootId) ||
           (row.key.startsWith("transfer:") && row.job?.folderRootId === rootId)
         )

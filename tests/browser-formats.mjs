@@ -28,9 +28,10 @@ try {
     const url = new URL(route.request().url());
     if (
       url.origin !== origin ||
-      !/^\/src\/(?:vendor\/)?[\w.-]+\.(js|css|html|svg|webp)$/.test(
-        url.pathname,
-      )
+      (url.pathname !== "/src/hall/render-settings.js" &&
+        !/^\/src\/(?:vendor\/)?[\w.-]+\.(js|css|html|svg|webp)$/.test(
+          url.pathname,
+        ))
     ) {
       errors.push(url.href);
       return route.abort();
@@ -65,7 +66,26 @@ try {
   await el("#backup-library").click();
   assert.ok(await input("all").isChecked());
   const full = await check("all", 58);
+  assert.match(
+    await el("#preview-audio-note").innerText(),
+    /архивы с MP3 от ЛитРес \(5 книг\)/,
+  );
   const best = await check("best", 48);
+  assert.match(
+    await el("#preview-audio-note").innerText(),
+    /временно загрузим ZIP/,
+  );
+  await el("#preview-compare-zip").uncheck();
+  await el("#preview-audio-note")
+    .filter({ hasText: /без проверки ZIP/ })
+    .waitFor();
+  await el("#preview-compare-zip").check();
+  await el("#preview-audio-note")
+    .filter({ hasText: /временно загрузим ZIP/ })
+    .waitFor();
+  const economy = await check("economy", 38);
+  assert.ok(economy.some((f) => f.includes("/m4b/")));
+  assert.ok(!economy.some((f) => f.includes("/mp3-")));
   assert.deepEqual(
     best,
     full.filter(
@@ -163,19 +183,45 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 850 });
   assert.deepEqual(await check("all", 58), full);
-  const preferred = await check("preferred", 24);
-  assert.deepEqual(await check("custom", 24), preferred);
+  const preferred = await check("preferred", 34);
+  assert.deepEqual(await check("custom", 34), preferred);
+  const auto = el('[name="previewAudioFormats"][value="best"]');
+  assert.ok(await auto.isChecked());
   await el('[name="previewAudioFormats"][value="m4a"]').check();
-  const custom = await check("custom", 29);
+  assert.ok(!(await auto.isChecked()));
+  const custom = await check("custom", 24);
   assert.deepEqual(await check("best", 48), best);
-  assert.deepEqual(await check("custom", 29), custom);
-  assert.deepEqual(await check("preferred", 24), preferred);
+  assert.deepEqual(await check("custom", 24), custom);
+  await auto.check();
+  assert.deepEqual(await check("custom", 34), preferred);
+  assert.deepEqual(await check("preferred", 34), preferred);
   await page.keyboard.press("Escape");
   await el('[data-select-id="900002"]').check();
   await el("#save-selected-top").click();
   assert.ok(await input("preferred").isChecked());
   await check("best", 4);
   await check("all", 6);
+  await page.keyboard.press("Escape");
+  await el('.book-title-button[data-detail-id="900002"]').click();
+  const detail = (value) => el('[name="detailAudio"][value="' + value + '"]');
+  for (const format of ["mp3-128", "m4a", "m4b"])
+    assert.ok(await detail(format).isChecked());
+  for (const format of ["mp3-64", "mp3-zip"])
+    assert.ok(!(await detail(format).isChecked()));
+  await detail("mp3-zip").check();
+  await el('[data-action="detail-preview"]').click();
+  await check("custom", 5);
+  assert.ok(await el("#preview-audio-note").isVisible());
+  await page.keyboard.press("Escape");
+  await el('.book-title-button[data-detail-id="900002"]').click();
+  await el('[data-action="detail-preview"]').click();
+  await check("custom", 4);
+  assert.ok(await auto.isChecked());
+  assert.match(
+    await el("#preview-audio-note").innerText(),
+    /временно загрузим ZIP/,
+  );
+  await check("economy", 2);
   await page.keyboard.press("Escape");
   await el('.book-title-button[data-detail-id="900002"]').click();
   await el("#detail-backup").click();

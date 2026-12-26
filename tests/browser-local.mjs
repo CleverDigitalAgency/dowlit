@@ -201,6 +201,7 @@ try {
   console.log(
     "Automatic scan, local metadata, search, reader and internal rename OK",
   );
+  await files.locator('[data-view="list"]').click();
   await saveFiles({ "Пополнение/Ещё одна.txt": "Короткое дополнение" });
   await files
     .getByRole("button", { name: "Переименовать Ещё одна.txt", exact: true })
@@ -281,6 +282,68 @@ try {
   assert.ok(withMark(await positions(), "Через Finder.txt"));
   console.log(
     "External rename, bookmarks, duplicates, missing files and metadata after restart OK",
+  );
+  await sheet("close");
+  // A portable LitRes manifest, no account or download queue in this profile.
+  const manifest = {
+    schemaVersion: 1,
+    id: "123",
+    title: "Янтарное море",
+    authors: ["А. Морева"],
+    narrators: ["Е. Ветер"],
+    files: [
+      {
+        key: "a",
+        format: "mp3-128",
+        filename: "00.mp3",
+        chapter: "Парус",
+        path: "Море/mp3-128/001.mp3",
+      },
+      {
+        key: "b",
+        format: "mp3-128",
+        filename: "01.mp3",
+        path: "Море/mp3-128/002.mp3",
+      },
+    ],
+  };
+  await saveFiles({
+    "Море/book.json": JSON.stringify(manifest),
+    "Море/mp3-128/001.mp3": "mp3",
+    "Море/mp3-128/002.mp3": "mp3",
+  });
+  await top("files");
+  const layout = p.frameLocator("#files");
+  await layout.locator("#organize-library:enabled").waitFor();
+  await layout.locator("[data-action=scan]").click();
+  await layout.locator("#organize-library:enabled").click();
+  await layout.locator("#layout-style").selectOption("author-narrator");
+  const expected = "А. Морева/Янтарное море/Е. Ветер/mp3-128/001 — Парус.mp3";
+  await layout
+    .locator("#layout-list")
+    .getByText(expected, { exact: false })
+    .waitFor();
+  await screenshot("library-layout");
+  await p.setViewportSize({ width: 390, height: 730 });
+  assert.ok(
+    await layout
+      .locator("#layout-dialog")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await screenshot("library-layout-mobile");
+  await p.setViewportSize({ width: 1440, height: 850 });
+  await layout.locator("#layout-apply").click();
+  await layout.locator("#result-dialog[open]").waitFor();
+  assert.equal(
+    await layout.locator("#result-title").innerText(),
+    "Книги разложены",
+  );
+  assert.ok(
+    (await layout.locator("#result-list").innerText()).includes(expected),
+  );
+  assert.ok(withMark(await positions(), "Через Finder.txt"));
+  console.log(
+    "Local layout preview, folders, MP3 chapter naming and backups OK",
   );
   assert.deepEqual(errors, []);
 } catch (err) {

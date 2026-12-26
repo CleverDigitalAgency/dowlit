@@ -21,18 +21,28 @@ export function copyPaths(book, paths) {
         115,
       ) + "/"
     : "";
-  return names.map((n, i) =>
-    validateRelativePath(
-      folder +
-        (group && book.kind === "audio"
-          ? String(i + 1).padStart(
-              Math.max(2, String(names.length).length),
-              "0",
-            ) + " — "
-          : "") +
-        n,
-    ),
-  );
+  const width = Math.max(3, String(names.length).length);
+  return names.map((name, i) => {
+    if (!group || book.kind !== "audio")
+      return validateRelativePath(folder + name);
+    const number = String(i + 1).padStart(width, "0");
+    const extension = fileExtension(name);
+    const stem = name.slice(0, -extension.length - 1);
+    // The transfer follows the player's track order even after manual changes.
+    // Replace an existing ordinal once, without stripping dates from titles.
+    const visibleNumber = /^(\d{4,6})\s+—\s+/.exec(stem);
+    const caption =
+      visibleNumber && Number(visibleNumber[1]) <= names.length
+        ? stem.slice(visibleNumber[0].length)
+        : stem
+            .replace(
+              /^(?:(?:трек|глава|часть|track|part)[ _.-]*)?(?:\d{1,3}|0\d{3,5}|\d{4,6}(?=$))(?:(?:\s*[-–—._)]\s*|\s+)|$)/iu,
+              "",
+            )
+            .trim();
+    const suffix = caption ? " — " + safeSegment(caption, 220) : "";
+    return validateRelativePath(folder + number + suffix + "." + extension);
+  });
 }
 export async function copyBook(book, paths, root, target, progress, signal) {
   paths = [...paths];

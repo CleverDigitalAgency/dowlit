@@ -23,7 +23,8 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
   return n >>> 0;
 });
 function crcUpdate(crc, data) {
-  for (const byte of data) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
+  for (let i = 0; i < data.length; i++)
+    crc = (crc >>> 8) ^ crcTable[(crc ^ data[i]) & 255];
   return crc >>> 0;
 }
 const crc32 = (data) => (crcUpdate(0xffffffff, data) ^ 0xffffffff) >>> 0;
@@ -294,6 +295,73 @@ async function localData(file, entry, directoryOffset, signal) {
   }
   return { start, end, descriptorEnd };
 }
+async function validateRanges(file, parsed, signal) {
+  const ranges = [];
+  for (const entry of parsed.entries) {
+    entry.range = await localData(file, entry, parsed.directoryOffset, signal);
+    ranges.push([entry.localOffset, entry.range.descriptorEnd]);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  if (ranges.some((range, index) => index && range[0] < ranges[index - 1][1]))
+    throw new Error("ZIP содержит пересекающиеся области файлов");
+}
+
+// The sink must be provisional until this promise resolves: the final CRC
+// and byte count can only be verified after consuming the entire entry.
+async function streamEntry(file, entry, write, signal) {
+  let entryBytes = 0,
+    crc = 0xffffffff;
+  const { start, end } = entry.range;
+  const chunks = [];
+  const inflater =
+    entry.method === 8
+      ? new Inflate((chunk) => {
+          if (chunk.length) chunks.push(chunk);
+        })
+      : null;
+  let offset = start;
+  // Feed the inflater a final chunk even for an empty compressed entry.
+  do {
+    const data = await bytes(
+      file,
+      offset,
+      Math.min(INPUT_CHUNK, end - offset),
+      signal,
+    );
+    offset += data.length;
+    if (inflater) inflater.push(data, offset === end);
+    else if (data.length) chunks.push(data);
+    for (const chunk of chunks) {
+      stop(signal);
+      entryBytes += chunk.length;
+      if (entryBytes > entry.size)
+        throw new Error("ZIP распаковывается сверх объявленного размера");
+      crc = crcUpdate(crc, chunk);
+      await write(chunk);
+    }
+    chunks.length = 0;
+  } while (offset < end);
+  stop(signal);
+  if (entryBytes !== entry.size || (crc ^ 0xffffffff) >>> 0 !== entry.crc)
+    throw new Error(`ZIP: размер или CRC не совпадает для ${entry.name}`);
+}
+
+// Read-only access for inspecting an archive without extracting it to disk.
+// Keep offsets private, including when reopening a track saved in IndexedDB.
+export async function openArchiveReader(file, { signal } = {}) {
+  const parsed = await parseArchive(file, { signal });
+  await validateRanges(file, parsed, signal);
+  const entries = parsed.entries.filter((entry) => !entry.directory);
+  const byName = new Map(entries.map((entry) => [entry.name, entry]));
+  return {
+    entries: entries.map(({ name, size, crc }) => ({ name, size, crc })),
+    async read(name, write, { signal } = {}) {
+      const entry = byName.get(name);
+      if (!entry) throw new Error("Файл отсутствует в ZIP");
+      await streamEntry(file, entry, write, signal);
+    },
+  };
+}
 async function removeOutput(root, path) {
   const { directory, name } = await ensureParentDirectory(root, path);
   await directory.removeEntry(name);
@@ -472,19 +540,7 @@ async function extractLocked(
       `Файл из предыдущей распаковки изменился: ${output.path}. Выберите новую папку назначения.`,
     );
   }
-  const ranges = [];
-  for (const output of outputs) {
-    output.range = await localData(
-      file,
-      output.entry,
-      parsed.directoryOffset,
-      signal,
-    );
-    ranges.push([output.entry.localOffset, output.range.descriptorEnd]);
-  }
-  ranges.sort((a, b) => a[0] - b[0]);
-  if (ranges.some((range, index) => index && range[0] < ranges[index - 1][1]))
-    throw new Error("ZIP содержит пересекающиеся области файлов");
+  await validateRanges(file, parsed, signal);
   if (!receipts) receipts = await receiptDirectory(root, identity, true);
   manifest = {
     schemaVersion: 1,
@@ -515,7 +571,7 @@ async function extractLocked(
       .reduce((sum, output) => sum + output.entry.size, 0),
     completed = outputs.filter((output) => output.restored).length;
   try {
-    for (const { entry, path, range, restored } of outputs) {
+    for (const { entry, path, restored } of outputs) {
       if (restored) continue;
       stop(signal);
       const { directory, name } = await ensureParentDirectory(
@@ -528,62 +584,23 @@ async function extractLocked(
         keepExistingData: false,
         mode: "exclusive",
       });
-      let entryBytes = 0,
-        crc = 0xffffffff,
-        chunks = [];
-      const inflater =
-        entry.method === 8
-          ? new Inflate((chunk) => {
-              if (chunk.length) chunks.push(chunk);
-            })
-          : null;
-      async function drain() {
-        for (const chunk of chunks) {
-          stop(signal);
-          entryBytes += chunk.length;
-          totalWritten += chunk.length;
-          if (
-            entryBytes > entry.size ||
-            totalWritten > parsed.totalBytes ||
-            totalWritten > MAX_TOTAL
-          )
-            throw new Error("ZIP распаковывается сверх объявленного размера");
-          crc = crcUpdate(crc, chunk);
-          await writer.write(chunk);
-          onProgress?.({
-            completed,
-            total: outputs.length,
-            bytes: totalWritten,
-            totalBytes: parsed.totalBytes,
-            path,
-          });
-        }
-        chunks = [];
-      }
       try {
-        if (range.start === range.end && inflater) {
-          inflater.push(new Uint8Array(), true);
-          await drain();
-        }
-        for (
-          let offset = range.start;
-          offset < range.end;
-          offset += INPUT_CHUNK
-        ) {
-          const chunk = await bytes(
-            file,
-            offset,
-            Math.min(INPUT_CHUNK, range.end - offset),
-            signal,
-          );
-          if (inflater)
-            inflater.push(chunk, offset + chunk.length === range.end);
-          else chunks.push(chunk);
-          await drain();
-        }
-        stop(signal);
-        if (entryBytes !== entry.size || (crc ^ 0xffffffff) >>> 0 !== entry.crc)
-          throw new Error(`ZIP: размер или CRC не совпадает для ${entry.name}`);
+        await streamEntry(
+          file,
+          entry,
+          async (chunk) => {
+            totalWritten += chunk.length;
+            await writer.write(chunk);
+            onProgress?.({
+              completed,
+              total: outputs.length,
+              bytes: totalWritten,
+              totalBytes: parsed.totalBytes,
+              path,
+            });
+          },
+          signal,
+        );
         await writer.close();
         if ((await handle.getFile()).size !== entry.size)
           throw new Error("Не удалось проверить распакованный файл");

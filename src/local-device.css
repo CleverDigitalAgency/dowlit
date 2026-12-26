@@ -1,0 +1,143 @@
+#device-dialog[open] {
+  --device-gap: clamp(14px, 3vw, 24px);
+  display: flex;
+  flex-direction: column;
+  width: 580px;
+  max-height: calc(100dvh - 36px);
+  padding: 0;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#device-title {
+  margin: 0;
+  padding: var(--device-gap) var(--device-gap) 14px;
+  font-size: 22px;
+  letter-spacing: -0.035em;
+}
+.device-body {
+  padding: 0 var(--device-gap) var(--device-gap);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.device-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 15px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--white);
+}
+#device-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 50px;
+  color: var(--green);
+  background: var(--soft);
+  border-radius: 9px;
+}
+#device-book {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.35;
+}
+#device-author,
+#device-hint,
+#device-list {
+  color: var(--muted);
+}
+#device-summary {
+  display: block;
+  margin-top: 4px;
+  color: var(--green);
+  font-size: 12px;
+}
+#device-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  margin-top: 15px;
+  font-weight: 600;
+}
+#device-format {
+  width: 100%;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--white);
+  color: var(--ink);
+  font-weight: 400;
+}
+#device-destination {
+  margin-top: 15px;
+}
+#device-preview summary {
+  cursor: pointer;
+  color: var(--green);
+  font-weight: 600;
+  padding: 5px 0;
+}
+#device-list {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#device-list li {
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+}
+#device-hint {
+  margin-top: 10px;
+}
+.device-footer {
+  border-top: 1px solid var(--border);
+  padding: 16px var(--device-gap);
+}
+#device-progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--green);
+}
+#device-status:not(:empty) {
+  max-height: 22dvh;
+  overflow: auto;
+  margin-bottom: 12px;
+  font-weight: 550;
+}
+.device-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap-reverse;
+  gap: 10px;
+}
+.device-buttons .button {
+  min-width: 0;
+  white-space: normal;
+  font-size: 12px;
+}
+@media (max-width: 450px), (max-height: 520px) {
+  #device-dialog[open] {
+    --device-gap: 13px;
+  }
+  #device-title {
+    font-size: 18px;
+    padding-bottom: 10px;
+  }
+  .device-card {
+    padding: 10px;
+    gap: 9px;
+  }
+  .device-footer {
+    padding-block: 10px;
+  }
+  .device-buttons .button {
+    padding: 8px 10px;
+  }
+}

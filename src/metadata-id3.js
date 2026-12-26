@@ -26,12 +26,14 @@ const TEXT = {
 };
 
 function deunsync(bytes) {
-  const result = [];
+  // Keep a bounded byte buffer even for a large embedded cover.
+  const result = new Uint8Array(bytes.length);
+  let count = 0;
   for (let i = 0; i < bytes.length; i++) {
-    result.push(bytes[i]);
+    result[count++] = bytes[i];
     if (bytes[i] === 255 && bytes[i + 1] === 0) i++;
   }
-  return Uint8Array.from(result);
+  return result.subarray(0, count);
 }
 function textDecode(bytes, encoding, previousText) {
   const hasBom =
@@ -341,9 +343,12 @@ export async function parseMp3(file) {
   };
 }
 
-export async function writeMp3(file, changes) {
+export async function writeMp3(file, changes, { legacyPlayers = false } = {}) {
   const tag = await parseMp3(file);
   if (!tag.editable) throw new Error(tag.warnings.join(". "));
+  // Older stereo players commonly support v2.3 with a UTF-16 BOM. Never
+  // convert an existing v2.4 header: its private frames use different flags.
+  if (!tag.end && legacyPlayers) tag.version = 3;
   // Only explicit clears reach the old tail. When adding ID3v2 for the
   // first time, copy existing values so new readers still see all fields.
   const legacy = clearLegacy(tag.legacy, changes);

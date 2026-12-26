@@ -579,7 +579,7 @@ async function id3(file) {
     TPE1: "artist",
     TPE2: "albumArtist",
   };
-  for (let start = 0; start + 10 < length;) {
+  for (let start = 0; start + 10 < length; ) {
     const type = String.fromCharCode(...bytes.slice(start, start + 4));
     const offset = start + 10,
       end = offset + size(bytes, start + 4, head[3] === 4);
@@ -636,7 +636,7 @@ const fileTitle = (file) =>
   clean(stemOf(file.name).replace(/\s*\[[^\]]+-[\da-f]{8}\]$/i, "")) ||
   file.name;
 
-// Backups use Title [id]/book.json alongside one subfolder per format.
+// Backups use Title/book.json alongside one subfolder per format.
 // Require the nearest sidecar, a matching ID and a known format folder,
 // never a title match between directories. The two media stay independent.
 async function backupVariant(files, notes) {
@@ -662,6 +662,8 @@ async function backupVariant(files, notes) {
     format += " · из ZIP";
   } else if (ext === "mp3" && /^mp3-\d{2,4}$/.test(folder))
     format = "MP3 · " + folder.slice(4) + " кбит/с";
+  else if (ext === "mp3" && folder === "mp3-vbr")
+    format = "MP3 · переменный битрейт";
   else if (ext === "pdf" && /^a[46]\.pdf$/.test(folder))
     format = "PDF · " + folder.slice(0, 2).toUpperCase();
   else if (ext === "epub" && folder === "ios.epub") format = "EPUB · iOS";

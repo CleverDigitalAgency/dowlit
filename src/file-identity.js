@@ -9,7 +9,7 @@ const tracked = new Set(["audio", "text", "archive"]);
 // WebCrypto's digest has no incremental API. Chain fixed-size SHA-256 blocks
 // so the middle of a multi-GB audiobook is checked too, with constant memory.
 // The version includes the chunking rule. Names and timestamps are not hashed.
-export async function fingerprintFile(file, { signal } = {}) {
+export async function fingerprintFile(file, { signal, onChunk } = {}) {
   signal?.throwIfAborted();
   if (!Number.isSafeInteger(file?.size) || file.size < 0)
     throw new TypeError("Не удалось определить размер файла.");
@@ -23,6 +23,7 @@ export async function fingerprintFile(file, { signal } = {}) {
     signal?.throwIfAborted();
     chain.set(new Uint8Array(await crypto.subtle.digest("SHA-256", block)), 32);
     chain.set(new Uint8Array(await crypto.subtle.digest("SHA-256", chain)));
+    onChunk?.(new Uint8Array(block));
   }
   signal?.throwIfAborted();
   const digest = Array.from(chain.subarray(0, 32), (b) =>
@@ -33,6 +34,16 @@ export async function fingerprintFile(file, { signal } = {}) {
 
 export async function cachedInventory(rootId) {
   return (await db.get("meta", key(rootId))) || { files: [], missing: [] };
+}
+
+// Associate an opt-in, retagged copy with the input bytes until the next
+// successful local scan assigns it a stable ID. Never infer this by path.
+const importKey = (rootId) => "import-originals:" + rootId;
+export async function rememberImportOriginals(rootId, pairs) {
+  if (!rootId || !pairs.length) return;
+  const key = importKey(rootId);
+  const previous = await db.get("meta", key);
+  await db.put("meta", { key, pairs: [...(previous?.pairs || []), ...pairs] });
 }
 
 function group(items, by) {
@@ -76,6 +87,8 @@ export async function reconcileFiles(
 ) {
   signal?.throwIfAborted();
   const previous = await cachedInventory(rootId);
+  const pending = await db.get("meta", importKey(rootId));
+  const importLinks = new Map(pending?.pairs);
   const old = [...previous.files, ...previous.missing];
   const active = new Map(previous.files.map((file) => [file.path, file]));
   const known = group(old, byPath);
@@ -114,6 +127,8 @@ export async function reconcileFiles(
     if (!source || used.has(source.localId)) return;
     file.localId = source.localId;
     file.addedAt = source.addedAt;
+    if (source.originalFingerprint)
+      file.originalFingerprint = source.originalFingerprint;
     used.add(source.localId);
     // A replacement may now own a missing book's old download path. Reading
     // follows the ID, but reporting a path-only move would steal its link.
@@ -197,6 +212,8 @@ export async function reconcileFiles(
   const vacated = new Map(previous.vacated);
   for (const file of previous.files) vacated.set(file.path, file.localId);
   for (const [i, file] of files.entries()) {
+    if (!file.originalFingerprint && importLinks.has(file.fingerprint))
+      file.originalFingerprint = importLinks.get(file.fingerprint);
     if (!file.localId) {
       file.localId = crypto.randomUUID();
       file.addedAt = now;
@@ -241,17 +258,20 @@ export async function reconcileFiles(
         prior.localId === file.localId &&
         prior.path === file.path &&
         prior.lastModified === file.lastModified &&
+        prior.originalFingerprint === file.originalFingerprint &&
         prior.fingerprint === file.fingerprint
       );
     });
   const problem = unchanged
     ? undefined
     : await commitFileIdentities(rootId, root, previous, inventory, signal);
-  for (const [
-    i,
-    { localId, addedAt, fingerprint, duplicateOf },
-  ] of files.entries())
+  if (pending) await db.delete("meta", importKey(rootId));
+  for (const [i, file] of files.entries()) {
+    const { localId, addedAt, fingerprint, duplicateOf, originalFingerprint } =
+      file;
     Object.assign(books[i], { localId, addedAt, fingerprint, duplicateOf });
+    if (originalFingerprint) books[i].originalFingerprint = originalFingerprint;
+  }
   const warning = [
     problem,
     ambiguous &&

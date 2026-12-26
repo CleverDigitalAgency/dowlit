@@ -81,9 +81,21 @@
   }
   #import-help,
   #import-saved,
+  #import-tags small,
+  #import-comparison,
   .import-row small {
     color: var(--faded);
     font-size: 13px;
+  }
+  #import-tags small {
+    display: block;
+  }
+  #import-comparison {
+    overflow-wrap: anywhere;
+    margin-top: 8px;
+  }
+  #import-quality {
+    margin-top: 10px;
   }
   summary {
     color: var(--brass);
@@ -97,6 +109,8 @@
     cursor: pointer;
     align-items: start;
     line-height: 1.5;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   input[type="checkbox"] {
     appearance: auto;
@@ -177,7 +191,7 @@
     }
   }
   /* Once files are selected, give the preview space on small displays. */
-  @media (max-height: 640px), (max-width: 630px) {
+  @media (max-height: 760px), (max-width: 630px) {
     &:has(.import-row) {
       .shead {
         padding-block: 6px;
@@ -201,6 +215,18 @@
       #import-rules {
         gap: 7px;
         margin-top: 10px;
+      }
+      @media (max-width: 630px) {
+        label[for="import-mask"] {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+        }
+        .import-row {
+          padding-block: 7px;
+        }
       }
       #import-mask {
         padding-block: 8px;

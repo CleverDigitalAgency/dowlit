@@ -191,7 +191,10 @@ function planOne(source, options, index, count) {
     validateNumber(start, 0, 65535, "Начало") +
     index * validateNumber(step, 1, 65535, "Шаг");
   const next = String(n).padStart(
-    validateNumber(digits, 1, 6, "Разрядность"),
+    Math.max(
+      validateNumber(digits, 1, 6, "Разрядность"),
+      String(Number(start) + (count - 1) * Number(step)).length,
+    ),
     "0",
   );
   const chapterSource =
@@ -226,7 +229,9 @@ function planOne(source, options, index, count) {
   if (track === "number" || track === "total") {
     if (track === "total" && (Number(start) !== 1 || Number(step) !== 1))
       throw Error("Для номера с общим количеством нужны начало 1 и шаг 1");
-    proposed.track = String(n) + (track === "total" ? "/" + count : "");
+    proposed.track =
+      (options.padId3 && tags.format === "mp3" ? next : String(n)) +
+      (track === "total" ? "/" + count : "");
   } else if (track === "clear") proposed.track = "";
   if (emptyOnly)
     for (const key of FIELDS) if (orig[key]) proposed[key] = orig[key];

@@ -8,6 +8,7 @@
     <title>dowlit — на компьютере</title>
     <link rel="stylesheet" href="library.css" />
     <link rel="stylesheet" href="local.css" />
+    <link rel="stylesheet" href="local-device.css" />
     <link rel="stylesheet" href="theme.css" />
     <link rel="stylesheet" href="folder-address.css" />
     <link rel="stylesheet" href="listening.css" />
@@ -27,7 +28,7 @@
           <span class="brand-mark" aria-hidden="true">d<span>↓</span></span>
           <span class="brand-name">dowlit</span>
           <span class="version" id="app-version" title="Версия расширения"
-            >1.7.0</span
+            >1.8.0</span
           >
         </a>
         <nav>
@@ -159,9 +160,26 @@
                   Ваша папка, ваши файлы. Можно навести порядок.
                 </p>
               </div>
-              <button class="button button-outline" data-action="scan">
-                <span data-icon="refresh"></span>Обновить файлы
-              </button>
+              <div class="layout-actions">
+                <button
+                  type="button"
+                  class="button button-outline"
+                  id="import-originals"
+                  hidden
+                >
+                  Исходники
+                </button>
+                <button
+                  class="button button-outline"
+                  data-action="organize-library"
+                  id="organize-library"
+                >
+                  <span data-icon="folder"></span>Разложить загрузки
+                </button>
+                <button class="button button-outline" data-action="scan">
+                  <span data-icon="refresh"></span>Обновить файлы
+                </button>
+              </div>
             </div>
             <details id="portable" class="portable-settings">
               <summary>
@@ -247,17 +265,28 @@
                     <option value="modified">Недавно изменённые</option>
                   </select></label
                 >
-                <div class="view-switch">
+                <div class="view-switch" role="group" aria-label="Вид файлов">
                   <button
                     class="icon-button active"
-                    data-view="list"
-                    aria-label="Таблица"
+                    data-view="books"
+                    aria-label="По книгам"
                     aria-pressed="true"
+                    title="Группировать по книгам"
+                  >
+                    <span data-icon="library"></span>По книгам
+                  </button>
+                  <button
+                    class="icon-button"
+                    data-view="list"
+                    title="Все файлы таблицей"
+                    aria-label="Таблица"
+                    aria-pressed="false"
                   >
                     <span data-icon="list"></span></button
                   ><button
                     class="icon-button"
                     data-view="grid"
+                    title="Все файлы плиткой"
                     aria-label="Плитка"
                     aria-pressed="false"
                   >
@@ -276,7 +305,7 @@
                   title="Объединить или разделить дорожки аудиокниг"
                   disabled
                 >
-                  <span data-icon="library"></span>Группировка
+                  <span data-icon="library"></span>Состав книг
                 </button>
                 <button
                   id="audio-batch"
@@ -284,7 +313,8 @@
                   data-action="audio-batch"
                   disabled
                 >
-                  <span data-icon="headphones"></span>Имена и теги</button
+                  <span data-icon="headphones"></span
+                  ><span id="local-batch-label">Имена и теги</span></button
                 ><button
                   class="button button-outline button-small"
                   data-action="read-tags"
@@ -697,6 +727,87 @@
             data-action="apply-metadata"
           >
             <span data-icon="check"></span>Сохранить с резервной копией
+          </button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="layout-dialog" aria-labelledby="layout-title">
+      <button
+        class="dialog-close icon-button"
+        data-close="layout-dialog"
+        aria-label="Закрыть"
+      >
+        <span data-icon="x"></span>
+      </button>
+      <div class="layout-scroll">
+        <h2 id="layout-title">Разложить загрузки ЛитРес</h2>
+        <p id="layout-folder" class="layout-copy"></p>
+        <label class="layout-field"
+          >Порядок в папках
+          <select id="layout-style">
+            <option value="author-title">Авторы → Книга</option>
+            <option value="author-series">Авторы → Серия → Книга</option>
+            <option value="author-narrator">Авторы → Книга → Чтец</option>
+            <option value="title">Книга</option>
+          </select>
+        </label>
+        <details id="layout-masks">
+          <summary>Маски имён для этого переноса</summary>
+          <div class="layout-fields">
+            <label class="layout-field"
+              >MP3
+              <input
+                type="text"
+                maxlength="300"
+                spellcheck="false"
+                id="layout-mp3"
+                placeholder="Номер и название главы"
+              />
+            </label>
+            <label class="layout-field"
+              >Остальные форматы
+              <input
+                type="text"
+                maxlength="300"
+                spellcheck="false"
+                id="layout-other"
+                placeholder="Название книги"
+              />
+            </label>
+          </div>
+          <p class="layout-copy">
+            Примеры масок <code>{track:03} — {chapter}</code> и
+            <code>{author} — {title}</code>. Пустое поле возвращает стандартные
+            имена.
+          </p>
+          <button
+            class="button button-outline button-small"
+            data-action="layout-preview"
+          >
+            Обновить план
+          </button>
+        </details>
+        <div class="layout-line">
+          <strong id="layout-overview" role="status"></strong>
+          <label id="layout-all-label" hidden
+            ><input type="checkbox" id="layout-all" />Выбрать все</label
+          >
+        </div>
+        <div id="layout-list"></div>
+      </div>
+      <div class="layout-footer">
+        <div class="layout-copy" id="layout-summary" role="status"></div>
+        <div class="layout-actions">
+          <button class="button button-outline" data-close="layout-dialog">
+            Отмена
+          </button>
+          <button
+            class="button button-primary"
+            id="layout-apply"
+            data-action="layout-apply"
+            disabled
+          >
+            Применить
           </button>
         </div>
       </div>

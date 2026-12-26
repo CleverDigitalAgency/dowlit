@@ -1,5 +1,7 @@
 import { coverJobUrl } from "./cover-source.js";
 import "./power-background.js";
+import { updateManifestPaths } from "./manifest-paths.js";
+import { releaseAudioChecks } from "./audio-delivery.js";
 import { db } from "./db.js";
 import * as api from "./api.js";
 import {
@@ -7,6 +9,10 @@ import {
   normalizeFiles,
   correctAudioFormats,
   buildFilePath,
+  audioPosition,
+  fileChapter,
+  bookFolder,
+  isMp3,
   selectFiles,
   downloadUrl,
   safeSegment,
@@ -25,9 +31,12 @@ import {
 const DEFAULTS = {
   folder: "LitRes",
   destination: "downloads",
-  layout: "author-series",
-  textFormats: ["epub"],
-  audioFormat: "mp3-zip",
+  layout: "author-title",
+  textFormats: ["all"],
+  mp3Template: "",
+  compareZip: true,
+  writeAudioTags: true,
+  audioFormat: "best",
   concurrency: 3,
   monitoring: false,
   notifications: false,
@@ -156,7 +165,7 @@ async function authorize(expectedId) {
         status: error.code === "AUTH" ? "expired" : "account-changed",
         error: error.message,
       };
-      settings.queuePaused = true;
+      markQueuePaused();
       await Promise.all([
         clearSession(),
         chrome.storage.local.set({ settings }),
@@ -193,6 +202,20 @@ const downloads = new DownloadRouter({
   downloads: chrome.downloads,
   getRoot: getLibraryDirectoryById,
   start: startFolderDownload,
+  finishBook: async (job) =>
+    updateManifestPaths(
+      job,
+      await getLibraryDirectoryById(job.folderRootId),
+      db,
+    ),
+  release: (jobs, options) =>
+    releaseAudioChecks(
+      jobs,
+      async (archive, id) =>
+        discardFolderDownload(archive, await getLibraryDirectoryById(id)),
+      db,
+      options,
+    ),
   inspect: inspectFolderDownload,
   discard: discardFolderDownload,
   getHeaders: async (job) => {
@@ -467,6 +490,26 @@ async function getState() {
   const targetMap = new Map(
     targetFiles.map((file) => [`${file.bookId}:${file.fileKey}`, file]),
   );
+  // Progress updates can cover thousands of files. Index the destination
+  // once instead of scanning all jobs and saved files again for every book.
+  const jobsByBook = new Map(),
+    formatsByBook = new Map();
+  for (const job of jobs) {
+    if (
+      job.asset ||
+      (job.folderRootId || "") !==
+        (destination.type === "folder" ? destination.rootId : "")
+    )
+      continue;
+    if (!jobsByBook.has(job.bookId)) jobsByBook.set(job.bookId, []);
+    jobsByBook.get(job.bookId).push(job);
+  }
+  for (const file of targetFiles) {
+    if (file.presence !== "present" || file.asset) continue;
+    if (!formatsByBook.has(file.bookId))
+      formatsByBook.set(file.bookId, new Set());
+    formatsByBook.get(file.bookId).add(file.format);
+  }
   const view = books.map((record) => {
     const book = correctAudioFormats(record);
     const selected = selectFiles(book, settings);
@@ -482,14 +525,7 @@ async function getState() {
     const unknown = records.filter(
       (file) => file.presence === "unknown",
     ).length;
-    const bookJobs = jobs.filter(
-      (job) =>
-        job.bookId === book.id &&
-        !job.asset &&
-        (destination.type === "folder"
-          ? job.folderRootId === destination.rootId
-          : !job.folderRootId),
-    );
+    const bookJobs = jobsByBook.get(book.id) || [];
     let status = "pending";
     if (selected.length && saved === selected.length) status = "downloaded";
     else if (bookJobs.some((job) => job.status === "failed")) status = "failed";
@@ -503,18 +539,7 @@ async function getState() {
       downloadedFiles: saved,
       totalFiles: selected.length,
       missingFiles: missing,
-      downloadedFormats: [
-        ...new Set(
-          targetFiles
-            .filter(
-              (file) =>
-                file.bookId === book.id &&
-                file.presence === "present" &&
-                !file.asset,
-            )
-            .map((file) => file.format),
-        ),
-      ],
+      downloadedFormats: [...(formatsByBook.get(book.id) || [])],
       active: bookJobs.some((job) =>
         ["queued", "starting", "downloading", "paused"].includes(job.status),
       ),
@@ -526,7 +551,9 @@ async function getState() {
     books: view,
     jobs: jobs
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .map((job) => {
+      // Keep download URLs (including entire encoded book.json files)
+      // inside the worker. UI actions only need the persistent job ID.
+      .map(({ url, audio, ...job }) => {
         const file = fileMap.get(job.id);
         return file?.localPath
           ? { ...job, localPath: file.localPath, localRootId: file.localRootId }
@@ -549,7 +576,7 @@ async function getState() {
       ).length,
       failed: jobs.filter((j) => j.status === "failed").length,
     },
-    version: "1.7.0",
+    version: "1.8.0",
   };
 }
 let nextPlanCleanupAt = 0;
@@ -584,6 +611,38 @@ async function planDownload(
   ]);
   assertPlanOwner(owner);
   const books = new Map(bookRows.map((book) => [String(book.id), book]));
+  // Disambiguate editions even when different preview chunks contain just one book.
+  const paths = new Map(),
+    editions = new Map();
+  const naming = { ...selectedSettings, destination: destination.type };
+  const folded = (path) => path.normalize("NFC").toLowerCase();
+  const checkedBooks = [...books.values()].sort((a, b) =>
+    String(a.id).localeCompare(String(b.id), "en", { numeric: true }),
+  );
+  for (const item of checkedBooks) {
+    const path = folded(bookFolder(item, naming));
+    if (!paths.has(path)) paths.set(path, []);
+    paths.get(path).push(item);
+  }
+  const taken = new Set(paths.keys());
+  for (const variants of paths.values()) {
+    if (variants.length < 2) continue;
+    for (const item of variants.slice(1)) {
+      const suffix =
+        item.narrators?.join(", ") ||
+        (item.kind === "audio" ? "Аудио" : "Текст");
+      let editionSuffix = suffix;
+      if (taken.has(folded(bookFolder({ ...item, editionSuffix }, naming))))
+        editionSuffix = String(item.id);
+      let n = 2;
+      while (taken.has(folded(bookFolder({ ...item, editionSuffix }, naming))))
+        editionSuffix = String(item.id) + "-" + n++;
+      taken.add(folded(bookFolder({ ...item, editionSuffix }, naming)));
+      editions.set(String(item.id), editionSuffix);
+    }
+  }
+  const audioChecks = [];
+  let candidates = 0;
   const savedFiles = new Map(savedRows.map((file) => [file.key, file]));
   const localIndex = destination.rootId
     ? await db.get("meta", "audio-index:" + destination.rootId)
@@ -747,7 +806,10 @@ async function planDownload(
     );
     assertPlanOwner(owner);
     for (const result of resolved) {
-      const { id, book, error } = result;
+      const { id, error } = result;
+      const book = editions.has(String(id))
+        ? { ...result.book, editionSuffix: editions.get(String(id)) }
+        : result.book;
       if (error) {
         unavailable.push({
           id,
@@ -757,19 +819,126 @@ async function planDownload(
         continue;
       }
       const selected = selectFiles(book, selectedSettings);
-      if (!selected.length)
+      if (!selected.length) {
         unavailable.push({
           id,
           title: book.title,
           reason:
             "Выбранного формата нет. Откройте книгу и выберите доступный формат.",
         });
+        continue;
+      }
+      const start = files.length;
       for (const file of selected) await addFile(book, file);
+      const mode = selectedSettings.audioFormats || [
+        selectedSettings.audioFormat ?? "best",
+      ];
+      const best =
+        !selectedSettings.allFormats &&
+        !selectedSettings.economy &&
+        (selectedSettings.bestAudio || mode.includes("best"));
+      const queued = files.slice(start);
+      const mp3s = selected.filter((f) => isMp3(f.format));
+      const remaining = queued.filter((j) => isMp3(j.format));
+      const previouslySaved = mp3s
+        .map((f) =>
+          presentAtRoot.get(identityAtRoot(book.id, f.key, destination.rootId)),
+        )
+        .filter(Boolean);
+      const requiredFormat = previouslySaved.find(
+        (f) => f.audioSource === "zip",
+      )?.outputFormat;
+      const compare =
+        best &&
+        remaining.length &&
+        (remaining.length === mp3s.length || requiredFormat);
+      if (
+        compare &&
+        !requiredFormat &&
+        book.files?.some((f) => f.format === "mp3-zip" && !f.fragment)
+      )
+        candidates++;
+      if (destination.type === "folder" && queued.length) {
+        const { title, authors, narrators, series, year } = book;
+        const covers = selectedSettings.saveCover
+          ? coverJobUrl(book.id, book.cover)
+          : null;
+        const original = new Map(selected.map((f) => [f.key, f]));
+        for (const item of queued) {
+          if (!isMp3(item.format) && !["m4a", "m4b"].includes(item.format))
+            continue;
+          const source = original.get(item.fileKey);
+          item.audio = {
+            book: { title, authors, narrators, series, year },
+            ...audioPosition(book, source),
+            chapter: fileChapter(book, source),
+            writeTags:
+              selectedSettings.writeAudioTags !== false &&
+              !selectedSettings.allFormats,
+            coverUrl: covers,
+            template:
+              selectedSettings.mp3Template ??
+              selectedSettings.filenameTemplate ??
+              "",
+            filename: source.filename,
+            id: source.id,
+            bookId: book.id,
+          };
+        }
+        const tracks = mp3s.sort(
+          (a, b) => audioPosition(book, a).track - audioPosition(book, b).track,
+        );
+        const zip = book.files?.find(
+          (f) => f.format === "mp3-zip" && !f.fragment,
+        );
+        const requests = remaining;
+        if (
+          compare &&
+          (selectedSettings.compareZip !== false || requiredFormat) &&
+          zip &&
+          !selected.some((f) => f.format === "mp3-zip")
+        ) {
+          const key = "audio-check:" + crypto.randomUUID();
+          const check = {
+            key,
+            requiredFormat,
+            folderRootId: destination.rootId,
+            accountId: owner.id,
+            bookId: book.id,
+            archive: {
+              id: key,
+              bookId: book.id,
+              format: "mp3-zip",
+              size: zip.size,
+              path: buildFilePath(book, zip, naming),
+              url: downloadUrl(book.id, zip),
+            },
+            tracks: tracks.map(
+              ({ filename, format, bitrate, size, seconds, track }) => ({
+                filename,
+                format,
+                bitrate,
+                size,
+                seconds,
+                track,
+              }),
+            ),
+            pending: requests.map((j) => j.id),
+          };
+          const positions = new Map(tracks.map((f, i) => [f.key, i]));
+          requests.forEach((item) => {
+            item.audioCheck = key;
+            item.archiveIndex = positions.get(item.fileKey);
+          });
+          audioChecks.push(check);
+        }
+      }
       // Assets are independent of content progress: a repeated backup repairs them too.
       if (selectedSettings.saveMetadata) {
         const data = JSON.stringify(
           {
             schemaVersion: 1,
+            editionSuffix: book.editionSuffix,
             id: book.id,
             title: book.title,
             authors: book.authors,
@@ -780,8 +949,9 @@ async function planDownload(
             year: book.year,
             duration: book.duration,
             language: book.language,
-            files: (book.files || []).map((file) =>
-              Object.fromEntries(
+            files: (book.files || []).map((file) => ({
+              path: buildFilePath(book, file, naming),
+              ...Object.fromEntries(
                 [
                   "key",
                   "id",
@@ -794,11 +964,14 @@ async function planDownload(
                   "size",
                   "fragment",
                   "track",
+                  "seconds",
+                  "bitrate",
+                  "chapter",
                 ]
                   .filter((key) => file[key] !== undefined)
                   .map((key) => [key, file[key]]),
               ),
-            ),
+            })),
             savedAt: new Date().toISOString(),
           },
           null,
@@ -842,6 +1015,13 @@ async function planDownload(
   const planId = crypto.randomUUID();
   const plan = {
     planId,
+    audioChecks,
+    candidates,
+    checkBytes: audioChecks.reduce(
+      (total, item) => total + (item.archive.size || 0),
+      0,
+    ),
+    checkCount: audioChecks.length,
     accountId: owner.id,
     bookIds: ids,
     files,
@@ -902,6 +1082,10 @@ async function enqueue(bookIds, overrides, planId, makeDefault = false) {
     await getDestination(settings, plan.destination.rootId);
     assertPlanOwner(owner);
   }
+  for (const check of plan.audioChecks || []) {
+    if (!(await db.get("meta", check.key))) await db.put("meta", check);
+  }
+  assertPlanOwner(owner);
   const result = await queue.enqueue(plan.files);
   assertPlanOwner(owner);
   // Apply only the destination in the accepted plan, never a later UI selection.
@@ -934,6 +1118,16 @@ function cleanSettings(input) {
       throw new Error("Неизвестное место сохранения.");
     result.destination = input.destination;
   }
+  if (input.mp3Template !== undefined) {
+    const template = String(input.mp3Template).trim();
+    if (template)
+      formatFilenameTemplate(
+        { title: "Книга", authors: ["Автор"], files: [] },
+        { filename: "001.mp3", format: "mp3-128", chapter: "Вступление" },
+        template,
+      );
+    result.mp3Template = template;
+  }
   if (input.filenameTemplate !== undefined) {
     const template = String(input.filenameTemplate).trim();
     if (template)
@@ -957,7 +1151,11 @@ function cleanSettings(input) {
     result.folder = parts.map((p) => safeSegment(p, 60)).join("/");
   }
   if (input.layout !== undefined) {
-    if (!["author-series", "author-title", "flat"].includes(input.layout))
+    if (
+      !["author-series", "author-title", "author-narrator", "flat"].includes(
+        input.layout,
+      )
+    )
       throw new Error("Неизвестная структура папок");
     result.layout = input.layout;
   }
@@ -968,6 +1166,7 @@ function cleanSettings(input) {
       input.textFormats.some(
         (f) =>
           ![
+            "all",
             "epub",
             "fb2.zip",
             "txt",
@@ -987,9 +1186,15 @@ function cleanSettings(input) {
   }
   if (input.audioFormat !== undefined) {
     if (
-      !["mp3-128", "mp3-64", "mp3-zip", "m4b", "m4a"].includes(
-        input.audioFormat,
-      )
+      ![
+        "best",
+        "economy",
+        "mp3-128",
+        "mp3-64",
+        "mp3-zip",
+        "m4b",
+        "m4a",
+      ].includes(input.audioFormat)
     )
       throw new Error("Выберите аудиоформат");
     result.audioFormat = input.audioFormat;
@@ -1010,6 +1215,8 @@ function cleanSettings(input) {
     "saveMetadata",
     "saveCover",
     "queuePaused",
+    "compareZip",
+    "writeAudioTags",
     "extractArchives",
   ])
     if (input[key] !== undefined) result[key] = !!input[key];
@@ -1306,10 +1513,15 @@ async function handleRequest(request) {
   if (action === "previewDownload") {
     if (!Array.isArray(request.bookIds) || request.bookIds.length > 3)
       throw new Error("Подготавливайте бэкап пакетами не более трёх книг.");
-    return planDownload(request.bookIds || [], request.overrides, {
+    const plan = await planDownload(request.bookIds || [], request.overrides, {
       refreshFormats: !!request.refreshFormats,
       destinationRootId: request.destinationRootId,
     });
+    const { audioChecks, ...visible } = plan;
+    return {
+      ...visible,
+      files: plan.files.map(({ url, audio, ...file }) => file),
+    };
   }
   if (action === "enqueue")
     return enqueue(
@@ -1322,25 +1534,25 @@ async function handleRequest(request) {
     await queue.control(request.id, action.replace("Job", ""));
     return {};
   }
+  if (action === "controlJobs") {
+    const owner = await requireAccount();
+    return queue.controlJobs(request.command, owner.id, request.ids);
+  }
   if (action === "pauseAll") return pauseAll();
   if (action === "resumeAll") {
+    const owner = await requireAccount();
     settings.queuePaused = false;
     await chrome.storage.local.set({ settings });
-    for (const job of await db.all("jobs", (await requireAccount()).id))
-      if (job.status === "paused") await queue.control(job.id, "resume");
-    void queue.pump();
+    await queue.controlAll("resume", owner.id);
+    changed();
     return {};
   }
   if (action === "cancelAll" || action === "retryFailed") {
-    for (const job of await db.all("jobs", (await requireAccount()).id)) {
-      if (
-        action === "cancelAll" &&
-        ["queued", "starting", "downloading", "paused"].includes(job.status)
-      )
-        await queue.control(job.id, "cancel");
-      if (action === "retryFailed" && job.status === "failed")
-        await queue.control(job.id, "retry");
-    }
+    const owner = await requireAccount();
+    await queue.controlAll(
+      action === "cancelAll" ? "cancel" : "retry",
+      owner.id,
+    );
     return {};
   }
   if (action === "updateSettings") {
@@ -1440,12 +1652,33 @@ async function handleRequest(request) {
           "files",
           changedFiles.map((file) => ({
             ...file,
+            ...(file.localRootId &&
+            String(file.downloadId).startsWith("folder:")
+              ? {
+                  path: destinations.get(file.localPath),
+                  actualFilename: destinations.get(file.localPath),
+                }
+              : {}),
             localPath: destinations.get(file.localPath),
             presence: "present",
             presenceSource: "filesystem",
             checkedAt: new Date().toISOString(),
           })),
         );
+      const changedJobs = [];
+      for (const file of changedFiles) {
+        const job = await db.get("jobs", file.key);
+        if (job?.folderRootId !== root.rootId || job.status !== "completed")
+          continue;
+        const path = destinations.get(file.localPath);
+        changedJobs.push({
+          ...job,
+          path,
+          actualFilename: path,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      if (changedJobs.length) await db.putMany("jobs", changedJobs);
     }
     if (request.files) return recordLocalScan(request.files, request.rootId);
     changed();
@@ -1569,7 +1802,39 @@ async function recordLocalScan(input, rootId) {
     rootId: root?.rootId || "",
     scannedAt: new Date().toISOString(),
   });
+  const byPath = new Map(files.map((file) => [file.path, file]));
+  const byName = new Map();
+  const signature = (bookId, name, size, format) =>
+    JSON.stringify([bookId, name, size, format]);
+  for (const file of files) {
+    if (!file.bookId || !file.name) continue;
+    const parent = file.path.split("/").at(-2) || root.name;
+    for (const format of new Set(["", parent?.toLowerCase() || ""])) {
+      const key = signature(file.bookId, file.name, file.size, format);
+      byName.set(key, byName.has(key) ? null : file);
+    }
+  }
+  // An exact path owns its row. Defer weaker matches until all paths have
+  // been checked, so neither scan order nor record order can pick a winner.
+  const fallback = new Map();
   let matched = 0;
+  async function link(saved, row) {
+    await db.put("files", {
+      ...saved,
+      localPath: row.path,
+      localRoot: root?.name || "",
+      localRootId: root?.rootId || "",
+      localSize: row.size,
+      localModifiedAt: row.lastModified,
+      locallyModified:
+        saved.locallyModified ||
+        row.size !== (saved.size || saved.expectedSize),
+      presence: "present",
+      presenceSource: "filesystem",
+      checkedAt: new Date().toISOString(),
+    });
+    matched++;
+  }
   for (const saved of await db.all("files")) {
     if (saved.localRootId && saved.localRootId !== rootId) continue;
     const originalName = String(
@@ -1582,58 +1847,53 @@ async function recordLocalScan(input, rootId) {
       .replaceAll("\\", "/")
       .split("/");
     if (originalName) planned[planned.length - 1] = originalName;
-    const expectedPaths = new Set(
-      [saved.path, planned.join("/")].filter((path) => path?.includes("/")),
-    );
+    const expectedPaths = planned.length > 1 ? [planned.join("/")] : [];
     const rootPosition = planned.lastIndexOf(root?.name);
     if (rootPosition >= 0 && rootPosition < planned.length - 1)
-      expectedPaths.add(planned.slice(rootPosition + 1).join("/"));
+      expectedPaths.unshift(planned.slice(rootPosition + 1).join("/"));
     const knownPath =
       saved.presenceSource === "filesystem" &&
       saved.localRootId === root?.rootId &&
       !!root?.rootId;
-    const row = files.find((file) =>
-      knownPath
-        ? file.path === saved.localPath
-        : (expectedPaths.has(file.path) ||
-            (file.bookId &&
-              file.bookId === saved.bookId &&
-              file.name === originalName)) &&
-          file.size === (saved.size || saved.expectedSize),
-    );
+    const size = saved.size || saved.expectedSize;
+    const row = knownPath
+      ? byPath.get(saved.localPath)
+      : expectedPaths
+          .map((path) => byPath.get(path))
+          .find((file) => file && file.size === size);
     if (row) {
-      await db.put("files", {
-        ...saved,
-        localPath: row.path,
-        localRoot: root?.name || "",
-        localRootId: root?.rootId || "",
-        localSize: row.size,
-        localModifiedAt: row.lastModified,
-        locallyModified:
-          saved.locallyModified ||
-          row.size !== (saved.size || saved.expectedSize),
-        presence: "present",
-        presenceSource: "filesystem",
-        checkedAt: new Date().toISOString(),
-      });
-      matched++;
+      fallback.set(row, null);
+      await link(saved, row);
     } else if (knownPath)
       await db.put("files", {
         ...saved,
         presence: "missing",
         checkedAt: new Date().toISOString(),
       });
+    else {
+      // MP3 qualities and other variants can share both a name and a size.
+      // Content lives in a per-format folder, sidecars live next to it.
+      const format = saved.asset ? "" : saved.format?.toLowerCase() || "";
+      const candidate = byName.get(
+        signature(saved.bookId, originalName, size, format),
+      );
+      if (candidate)
+        fallback.set(candidate, fallback.has(candidate) ? null : saved);
+    }
   }
+  for (const [row, saved] of fallback) if (saved) await link(saved, row);
   changed();
   return { matched, count: files.length };
 }
-async function pauseAll() {
+function markQueuePaused() {
   settings.queuePaused = true;
+  settings.queuePauseId = crypto.randomUUID();
+}
+async function pauseAll() {
+  const owner = account;
+  markQueuePaused();
   await chrome.storage.local.set({ settings });
-  if (account)
-    for (const job of await db.all("jobs", account.id))
-      if (["queued", "starting", "downloading"].includes(job.status))
-        await queue.control(job.id, "pause");
+  if (owner) await queue.controlAll("pause", owner.id);
   changed();
   return {};
 }

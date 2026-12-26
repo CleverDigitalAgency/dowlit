@@ -81,6 +81,7 @@ try {
   });
   const editor = page.frameLocator("#files");
   await page.locator(".top [data-do=files]").click();
+  await editor.locator('[data-view="list"]').click();
   await editor.locator("#local-files .local-file-row").nth(2).waitFor();
   await editor.locator("#select-all-local").check();
   const dialog = editor.locator("#audio-groups-dialog");

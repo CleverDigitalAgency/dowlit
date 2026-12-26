@@ -123,6 +123,11 @@ async function add(p, copy) {
     window.qaFolder = root;
   }, copy);
   await p.locator("#choose-destination").click();
+  // Tracks are rendered only after the book is opened in the Files view.
+  const books = p.locator("#local-files .local-book-toggle");
+  await books.nth(1).waitFor();
+  assert.equal(await books.count(), 2);
+  for (const book of await books.all()) await book.click();
   await p.waitForFunction(
     () =>
       document.querySelectorAll(".listen-file").length === 3 &&

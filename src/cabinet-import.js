@@ -3,6 +3,7 @@ import { formatBytes } from "./core.js";
 import {
   copyImports,
   inspectSources,
+  LIBRARY_MASK,
   planImport,
   validateFilingMask,
 } from "./import-files.js";
@@ -19,7 +20,7 @@ function preference(rootId) {
       };
     }
   } catch {}
-  return { mask: "", auto: false };
+  return { mask: LIBRARY_MASK, auto: false };
 }
 export const loadImportRule = (rootId) => preference(rootId).mask;
 export function loadAutoRule(rootId) {
@@ -50,6 +51,7 @@ export function captureDrop(dataTransfer) {
 }
 
 const presets = [
+  ["Как в библиотеке", LIBRARY_MASK],
   ["Как есть", ""],
   ["По автору", "{author}/{filename}"],
   ["По альбому", "{author}/{album}/{filename}"],
@@ -74,19 +76,26 @@ function importDialog() {
           <input type="file" multiple hidden id="import-files">
           <input type="file" webkitdirectory multiple hidden id="import-folder">
         </div>
-        <p>Копируем в <b id="import-root"></b>. Оригиналы останутся на месте.</p>
+        <p>Копируем в <b id="import-root"></b>. Оригиналы останутся на месте. Проверить их можно в разделе «Файлы → Исходники».</p>
       </section>
       <section id="import-rules">
-        <label for="import-mask">Маска пути и имени</label>
+        <label for="import-mask">Имена и папки</label>
         <div class="import-actions" id="import-presets"></div>
         <input id="import-mask" type="text" maxlength="500" spellcheck="false" autocomplete="off"
           placeholder="Сохранить имена и вложенные папки" aria-describedby="import-help">
         <details id="import-help"><summary>Как составить маску</summary>
+          <p>«Как в библиотеке» читает автора, название книги и порядок дорожек. Пример — <code>Автор/Книга/mp3-128/001 — Введение.mp3</code>. Без названия главы останется <code>001.mp3</code>. Если сведений о книге недостаточно, сохранятся исходные имена и папки.</p>
           <p>Пример для аудио <code>{author}/{album}/{track:02} — {title}</code>. Косая черта задаёт папки от корня библиотеки. Без неё сохраняются исходные папки. Расширение добавится само.</p>
           <p>Имя файла — <code>{filename}</code>, формат — <code>{ext}</code>. Ещё есть <code>{series}</code>, <code>{seriesIndex}</code>, <code>{narrator}</code>, <code>{year}</code>. Вместо отсутствующих данных может появиться «_».</p>
         </details>
+        <label class="import-check" id="import-tags" hidden>
+          <input type="checkbox" id="import-normalize">
+          <span>Обновить теги в аудиокопиях при добавлении
+            <small>Автор, альбом и сквозная нумерация. Теги исходных файлов останутся прежними.</small>
+          </span>
+        </label>
         <label class="import-check"><input type="checkbox" id="import-auto">
-          <span>Автоматически перемещать по маске новые книги, добавленные прямо в эту папку</span>
+          <span>Автоматически перемещать по маске новые файлы из этой папки</span>
         </label>
         <div class="import-actions">
           <button id="import-save" class="alt">Сохранить правило</button>
@@ -94,6 +103,10 @@ function importDialog() {
         </div>
       </section>
       <p id="import-message" role="alert" hidden></p>
+      <div id="import-quality" hidden>
+        <button class="alt" id="import-compare">Сравнить MP3 с ZIP</button>
+        <div id="import-comparison" role="status"></div>
+      </div>
       <label id="import-duplicates" class="import-check" hidden>
         <input type="checkbox" id="import-include-duplicates">
         <span>Добавить и совпадающие файлы</span>
@@ -126,7 +139,9 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
     more = get("more");
   const duplicates = get("include-duplicates");
   const saved = preference(rootId);
-  mask.value = saved.mask;
+  let library = saved.mask === LIBRARY_MASK;
+  mask.value = library ? "" : saved.mask;
+  const normalize = get("normalize");
   auto.checked = saved.auto === true;
   get("root").textContent = "«" + root.name + "»";
   let files = [],
@@ -141,20 +156,30 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
   // template. Commit only the exact mask and duplicate choice just previewed.
   const excluded = new WeakSet();
   let planMask = "",
+    planTags = false,
     planDuplicates = false;
-  const rule = () => mask.value.trim();
+  const rule = () => (library ? LIBRARY_MASK : mask.value.trim());
+  const normalizeTags = () => rule() === LIBRARY_MASK && normalize.checked;
   for (const [title, value] of presets) {
     const button = document.createElement("button");
     button.textContent = title;
     button.value = value;
     button.onclick = () => {
-      mask.value = value;
+      library = value === LIBRARY_MASK;
+      mask.value = library ? "" : value;
       updateMask();
     };
     get("presets").append(button);
   }
 
   function preferences() {
+    const smart = rule() === LIBRARY_MASK;
+    mask.placeholder = smart
+      ? "Автор / Книга / формат / 001 — Глава.mp3"
+      : "Сохранить имена и вложенные папки";
+    get("tags").hidden =
+      !smart || !plan.some((item) => item.to && item.taggable);
+    if (!smart) normalize.checked = false;
     for (const button of get("presets").children)
       button.setAttribute("aria-pressed", String(button.value === rule()));
     if (!rule()) auto.checked = false;
@@ -201,6 +226,7 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
       !queue.length ||
       Boolean(task) ||
       planMask !== rule() ||
+      planTags !== normalizeTags() ||
       planDuplicates !== duplicates.checked;
   }
 
@@ -234,6 +260,14 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
           : (item.sameAs ? "Совпадает с «" + item.sameAs + "». " : "") +
             (item.renamed ? "Имя занято → " : "→ ") +
             item.to);
+      if (item.to && item.tags) {
+        const { track, total, format } = item.tags;
+        const value = format.startsWith("mp3")
+          ? String(track).padStart(Math.max(3, String(total).length), "0")
+          : track;
+        result.textContent += " · Теги " + value + "/" + total;
+      } else if (item.to && item.kept && !item.renamed)
+        result.textContent += " · Как есть";
       description.append(from, result);
       label.append(check, description);
       batch.append(label);
@@ -251,6 +285,10 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
     list.inert = Boolean(task);
     more.disabled = Boolean(task);
     duplicates.disabled = Boolean(task);
+    get("compare").disabled = Boolean(task);
+    get("quality").hidden =
+      !files.some((f) => f.extension === "zip") ||
+      !files.some((f) => f.extension === "mp3");
     close.disabled = copying;
     cancel.textContent = task ? "Остановить" : "Отмена";
     preferences();
@@ -277,18 +315,22 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
         });
         signal.throwIfAborted();
         files.push(...result.files);
+        get("comparison").replaceChildren();
         skipped += result.skipped;
         if (!result.files.length)
           warn("Здесь нет доступных книг, аудиофайлов или архивов.");
       }
       summary.textContent = "Проверяем имена…";
       const current = rule();
+      const requestedTags = normalizeTags();
       const next = await planImport(root, rows, files, current, {
         signal,
         includeDuplicates: duplicates.checked,
+        normalizeTags: requestedTags,
       });
       signal.throwIfAborted();
       planMask = current;
+      planTags = requestedTags;
       planDuplicates = duplicates.checked && next.some((item) => item.sameAs);
       plan = next;
       for (const item of plan) item.skip = excluded.has(item.source);
@@ -322,8 +364,56 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
     if (files.length) timer = setTimeout(() => prepare(), 220);
     else warn();
   }
-  mask.oninput = updateMask;
+  mask.oninput = () => {
+    library = false;
+    updateMask();
+  };
+  normalize.onchange = () => prepare();
   duplicates.onchange = () => prepare();
+  get("compare").onclick = async () => {
+    if (task) return;
+    const controller = (task = new AbortController());
+    reading = true;
+    const out = get("comparison");
+    controls();
+    out.textContent = "Сверяем содержимое…";
+    try {
+      const { recommendImportMp3 } = await import("./import-quality.js");
+      const choices = await recommendImportMp3(files, {
+        signal: controller.signal,
+        onProgress: ({ path }) => {
+          out.textContent = "Проверяем " + path;
+        },
+      });
+      controller.signal.throwIfAborted();
+      out.replaceChildren();
+      if (!choices.length)
+        out.textContent =
+          "Не нашли комплектов, которые можно уверенно сопоставить.";
+      for (const choice of choices) {
+        const info = document.createElement("p");
+        info.textContent =
+          choice.archivePath +
+          " · ZIP " +
+          choice.archiveBitrate +
+          " кбит/с, отдельные MP3 " +
+          choice.directBitrate +
+          " кбит/с. " +
+          choice.reason;
+        out.append(info);
+      }
+    } catch (error) {
+      out.textContent = controller.signal.aborted
+        ? "Проверка остановлена"
+        : error.message;
+    } finally {
+      if (task === controller) {
+        task = null;
+        reading = false;
+        controls();
+      }
+    }
+  };
 
   for (const id of ["files", "folder"]) {
     const input = get(id);
@@ -333,7 +423,19 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
       if (items.length) prepare(items);
     };
   }
-  get("pick").onclick = () => get("files").click();
+  get("pick").onclick = async () => {
+    if (!window.showOpenFilePicker) return get("files").click();
+    try {
+      const files = await window.showOpenFilePicker({
+        multiple: true,
+        id: "dowlit-import-files",
+      });
+      if (dialog.open && files.length) prepare(files);
+    } catch (error) {
+      if (error.name === "SecurityError") return get("files").click();
+      if (error.name !== "AbortError") warn(error.message);
+    }
+  };
   get("directory").onclick = async () => {
     if (!window.showDirectoryPicker) return get("folder").click();
     try {
@@ -371,7 +473,14 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
     warn();
     summary.textContent = "Готовим копирование…";
     try {
-      const { copied, errors, cancelled } = await copyImports(root, plan, {
+      const {
+        copied,
+        retagged,
+        errors,
+        cancelled,
+        warnings = [],
+      } = await copyImports(root, plan, {
+        rootId,
         signal: task.signal,
         onProgress: ({ completed, total }) => {
           summary.textContent = "Копируем " + (completed + 1) + " из " + total;
@@ -383,17 +492,21 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
         const done = new Set(copied);
         const completed = plan.filter((item) => done.has(item.to));
         rows = rows.concat(
-          completed.map((item) => ({
-            path: item.to,
-            fingerprint: item.source.fingerprint,
-          })),
+          completed.map(
+            (item) =>
+              retagged?.get(item.to) || {
+                path: item.to,
+                fingerprint: item.source.fingerprint,
+              },
+          ),
         );
         const transferred = new Set(completed.map((item) => item.source));
         files = files.filter((file) => !transferred.has(file));
+        get("comparison").replaceChildren();
         duplicates.checked = false;
         await onDone?.();
       }
-      if (!cancelled && !errors.length) {
+      if (!cancelled && !errors.length && !warnings.length) {
         dialog.close();
         return;
       }
@@ -404,6 +517,12 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
         (cancelled ? "Остановлено. " : "") +
           "Добавлено файлов — " +
           copied.length +
+          (warnings.length
+            ? ". Предупреждений — " +
+              warnings.length +
+              ". " +
+              warnings[0].message
+            : "") +
           (errors.length
             ? ". Ошибок — " +
               errors.length +

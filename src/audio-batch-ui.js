@@ -41,7 +41,7 @@ const defaults = {
   mask: "{n} — {chapter}.{ext}",
   start: "1",
   step: "1",
-  digits: "2",
+  digits: "3",
   track: "number",
   reset: false,
   empty: false,
@@ -225,7 +225,7 @@ export function audioBatchEditor({ apply, filesCount }) {
     );
   }
   function rules() {
-    const result = { values: {} };
+    const result = { values: {}, padId3: true };
     for (const key of Object.keys(defaults)) {
       const node = $(key);
       result[key] = node.type === "checkbox" ? node.checked : node.value;

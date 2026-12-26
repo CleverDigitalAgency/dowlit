@@ -24,9 +24,18 @@ const files = [
   "icons/icon128.png",
   "src/api.js",
   "src/core.js",
+  "src/manifest-paths.js",
+  "src/library-migration.js",
+  "src/import-quality.js",
+  "src/mp3-quality.js",
+  "src/download-tags.js",
+  "src/chapter-name.js",
+  "src/audio-delivery.js",
   "src/cover-source.js",
   "src/db.js",
   "src/queue.js",
+  "src/download-cards.js",
+  "src/download-groups.js",
   "src/download-router.js",
   "src/folder-downloads.js",
   "src/sync.js",
@@ -42,6 +51,10 @@ const files = [
   "src/local.html",
   "src/local.css",
   "src/local.js",
+  "src/local-book-rows.js",
+  "src/local-device.js",
+  "src/local-device.css",
+  "src/originals-ui.js",
   "src/theme.js",
   "src/listening.js",
   "src/listening.css",
@@ -78,6 +91,7 @@ const files = [
   "src/file-identity.js",
   "src/folder-watch.js",
   "src/import-files.js",
+  "src/import-originals.js",
   "src/cabinet-art.js",
   "src/cabinet-catalog.js",
   "src/cabinet-copy.js",
@@ -114,6 +128,8 @@ const files = [
   "src/hall/deck.js",
   "src/hall/display.js",
   "src/hall/floor.js",
+  "src/hall/gpu-text.js",
+  "src/hall/gpu.js",
   "src/hall/index.html",
   "src/hall/jackets.js",
   "src/hall/layout.js",
@@ -127,6 +143,7 @@ const files = [
   "src/hall/print.js",
   "src/hall/read.css",
   "src/hall/read.js",
+  "src/hall/render-settings.js",
   "src/hall/room.js",
   "src/hall/search.js",
   "src/hall/stories.js",
@@ -134,6 +151,8 @@ const files = [
   "src/hall/travel.js",
   "src/hall/vendor/BufferGeometryUtils.js",
   "src/hall/vendor/RoundedBoxGeometry.js",
+  "src/hall/vendor/gpu-LICENSE.txt",
+  "src/hall/vendor/gpu.module.min.js",
   "src/hall/vendor/three-LICENSE.txt",
   "src/hall/vendor/three.module.min.js",
   "src/hall/vendor/wood-LICENSE.txt",
@@ -178,9 +197,11 @@ for (const path of manifestPaths)
 for (const path of files.filter((path) => /\.(js|html)$/.test(path))) {
   const text = readFileSync(join(root, path), "utf8");
   const references = path.endsWith(".js")
-    ? [...text.matchAll(/(?:\bfrom\s*|\bimport\s*)['"](\.[^'"]+)['"]/g)].map(
-        (match) => match[1],
-      )
+    ? [
+        ...text.matchAll(
+          /(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)['"](\.[^'"]+)['"]/g,
+        ),
+      ].map((match) => match[1])
     : [...text.matchAll(/(?:src|href)=["']([^"']+)["']/g)]
         .map((match) => match[1])
         .filter((value) => /\.(js|css)(?:[?#]|$)/.test(value));

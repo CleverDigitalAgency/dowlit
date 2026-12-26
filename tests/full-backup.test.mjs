@@ -162,6 +162,40 @@ test("simultaneous forced and normal format refresh share one owner-bound API fl
   assert.ok(results.every(([value]) => value.files.length === 2));
 });
 
+test("no matching audio format never queues a stray cover or book.json", async () => {
+  const h = await harness({
+    settings: { saveCover: true, saveMetadata: true },
+  });
+  const files = core.normalizeFiles([
+    {
+      file_type: "standard_quality_mp3",
+      files: [{ id: 91, filename: "01.mp3" }],
+    },
+  ]);
+  await h.database.put("books", book("10", { kind: "audio", files }));
+  await h.database.put("books", book("11"));
+  for (const overrides of [
+    { audioFormat: "mp3-zip" },
+    { audioFormats: [], textFormats: [] },
+  ]) {
+    const skipped = await h.planDownload(["10"], overrides);
+    assert.equal(skipped.unavailable.length, 1);
+    assert.deepEqual(skipped.files, []);
+  }
+  const mixed = await h.planDownload(["10", "11"], {
+    audioFormats: ["m4b"],
+    textFormats: ["epub"],
+  });
+  assert.deepEqual(
+    mixed.files.map((f) => [f.bookId, f.format]),
+    [
+      ["11", "epub"],
+      ["11", "metadata"],
+      ["11", "cover"],
+    ],
+  );
+});
+
 test("metadata and cover repairs are planned even when content is already saved, honoring overrides", async () => {
   const h = await harness();
   const current = book();
@@ -556,4 +590,98 @@ test("cover is planned once per edition without a thumbnail, respecting opt-out 
   });
   const again = await h.planDownload(["10"], { allFormats: true });
   assert.ok(again.files.every((f) => f.format !== "cover"));
+});
+
+test("Managed plans probe ZIP only for best MP3, persist a single shared recipe and expose the estimated temporary traffic", async () => {
+  const h = await harness({
+    destination: { type: "folder", rootId: "test", name: "Полка" },
+    settings: { saveMetadata: true, compareZip: true },
+  });
+  const files = core.normalizeFiles([
+    {
+      file_type: "standard_quality_mp3_128kbps",
+      files: [
+        { id: 11, filename: "00.mp3", size: 16000, seconds: 1 },
+        {
+          id: 12,
+          filename: "01.mp3",
+          size: 32000,
+          seconds: 2,
+          chapter: "Глава 2. Лес",
+        },
+      ],
+    },
+    {
+      file_type: "mobile_version_mp4",
+      files: [{ id: 2, filename: "book.m4b", size: 12345 }],
+    },
+    {
+      file_type: "zip_with_mp3",
+      files: [{ id: 3, filename: "book.mp3.zip", size: 45000 }],
+    },
+  ]);
+  const a = book("10", {
+    title: "Холмы",
+    authors: ["Автор"],
+    kind: "audio",
+    files,
+  });
+  await h.database.put("books", a);
+  const planned = await h.planDownload(["10"], { bestAudio: true });
+  assert.equal(planned.checkCount, 1);
+  assert.equal(planned.checkBytes, 45000);
+  assert.equal(planned.files.length, 4);
+  assert.equal(planned.files[0].audioCheck, planned.files[1].audioCheck);
+  assert.equal(planned.audioChecks[0].tracks[1].seconds, 2);
+  assert.deepEqual(
+    planned.files.map((j) => j.path),
+    [
+      "Автор/Холмы/mp3-128/001.mp3",
+      "Автор/Холмы/mp3-128/002 — Лес.mp3",
+      "Автор/Холмы/m4b/Холмы.m4b",
+      "Автор/Холмы/book.json",
+    ],
+  );
+  assert.deepEqual(
+    planned.files.slice(0, 3).map((j) => j.audio.track),
+    [1, 2, 1],
+  );
+  const meta = JSON.parse(
+    Buffer.from(planned.files.at(-1).url.split(",")[1], "base64"),
+  );
+  assert.ok(meta.files.every((f) => f.path && !f.url));
+  const full = await h.planDownload(["10"], { allFormats: true });
+  assert.ok(full.files.some((f) => f.format === "mp3-zip"));
+  assert.equal(full.checkCount, 0);
+  assert.equal(full.files[0].audio.writeTags, false);
+  for (const params of [
+    { bestAudio: true, compareZip: false },
+    { audioFormats: ["mp3-128"] },
+    { economy: true },
+  ])
+    assert.equal((await h.planDownload(["10"], params)).checkCount, 0);
+  await h.enqueue(null, null, planned.planId);
+  assert.equal(
+    (await h.database.get("meta", planned.files[0].audioCheck)).pending.length,
+    2,
+  );
+});
+
+test("Identically named books in separate preview chunks receive different stable destinations", async () => {
+  const h = await harness({
+    destination: { type: "folder", rootId: "disk", name: "Диск" },
+  });
+  const common = { title: "Остров", authors: ["Автор"], kind: "audio" };
+  await h.database.put(
+    "books",
+    book("11", { ...common, narrators: ["Второй чтец"] }),
+  );
+  await h.database.put(
+    "books",
+    book("10", { ...common, narrators: ["Первый чтец"] }),
+  );
+  const a = await h.planDownload(["11"]);
+  const b = await h.planDownload(["10"]);
+  assert.match(a.files[0].path, /Остров \(Второй чтец\)/);
+  assert.notEqual(a.files[0].path, b.files[0].path);
 });

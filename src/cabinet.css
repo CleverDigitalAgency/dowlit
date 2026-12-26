@@ -1810,7 +1810,27 @@ main.dl-room {
     align-items: center;
     gap: 13px;
   }
-  .pick-format select {
+  .renderer-choice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    border-top: 1px solid #98764a5e;
+    margin-top: 14px;
+    padding-top: 16px;
+  }
+  #hall-graphics {
+    display: block;
+    font-size: 13px;
+    color: var(--faded);
+    margin-top: 8px;
+  }
+  #hall-renderer {
+    min-width: min(100%, 225px);
+    max-width: 100%;
+  }
+  .pick-format select,
+  #hall-renderer {
     appearance: auto;
     padding: 8px 12px;
     flex: 1;

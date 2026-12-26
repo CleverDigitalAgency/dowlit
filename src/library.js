@@ -1,11 +1,20 @@
+import {
+  groupDownloads,
+  matchesJob,
+  summarizeJobs,
+} from "./download-groups.js";
+import { createDownloadCards } from "./download-cards.js";
 import { listening } from "./listening.js";
 import {
   publicCoverUrl,
+  buildFilePath,
   filterBooks,
+  selectFiles,
   formatBytes,
   formatDuration,
 } from "./core.js";
 import { startLocalProcessing } from "./postprocess.js";
+import { rendererField, watchRenderer } from "./hall/render-settings.js";
 import { createFolderAddress, storedPath } from "./folder-address.js";
 import {
   chooseLibraryDirectory,
@@ -17,6 +26,7 @@ import {
 const $ = (id) => document.getElementById(id);
 const DEMO = new URLSearchParams(location.search).get("demo") === "1";
 const icons = {
+  chevron: '<path d="m9 5 7 7-7 7"/>',
   library:
     '<path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l4-1 4 15-4 1z" transform="translate(-2 0)"/>',
   book: '<path d="M4 3h13a2 2 0 0 1 2 2v16H6a3 3 0 0 1-3-3V5a2 2 0 0 1 1-2Z"/><path d="M3 17a3 3 0 0 1 3-2h13M7 7h8"/>',
@@ -109,7 +119,7 @@ const formatLabels = {
   "rtf.zip": "RTF · ZIP",
   fb3: "FB3",
   "ios.epub": "EPUB · iOS",
-  "mp3-zip": "MP3 · ZIP",
+  "mp3-zip": "ZIP с MP3 от ЛитРес",
   "mp3-128": "MP3 · 128 кбит/с",
   "mp3-64": "MP3 · 64 кбит/с",
   m4b: "M4B",
@@ -148,6 +158,7 @@ let demoModule = null,
   visibleBooks = [],
   view = "grid",
   jobFilter = "all",
+  jobPage = 0,
   requestInFlight = false,
   catalogSignature = "",
   jobsSignature = "",
@@ -338,6 +349,9 @@ async function refresh(force = false) {
           selected.clear();
           catalogSignature = "";
           jobsSignature = "";
+          jobFilter = "all";
+          jobPage = 0;
+          cards.reset();
           initializedSettings = false;
           document.querySelectorAll("dialog[open]").forEach((d) => d.close());
         }
@@ -481,13 +495,16 @@ function render() {
   $("app-version").textContent = state.version || "1.0";
   const total = state.stats.total ?? state.books.length,
     fresh = state.stats.new ?? state.books.filter((b) => b.isNew).length,
-    active = state.jobs.filter((j) =>
-      ["queued", "starting", "downloading", "paused"].includes(j.status),
-    ).length;
+    active = new Set(
+      state.jobs
+        .filter((j) => matchesJob(j, "active") || j.status === "paused")
+        .map((j) => String(j.bookId || j.id)),
+    ).size;
   $("nav-total").textContent = total;
   $("nav-new").textContent = fresh;
   $("nav-new").hidden = !fresh;
   $("nav-active").textContent = active;
+  $("nav-active").title = "В очереди и на паузе · " + bookCount(active);
   $("nav-active").hidden = !active;
   $("sync-btn").disabled =
     !authorized() || !!state.sync.running || !!state.sync.enriching;
@@ -888,148 +905,150 @@ function clearFilters() {
   renderCatalog();
   updateSelection();
 }
+const JOBS_PER_PAGE = 50;
+function renderJobPages(total, pages) {
+  for (const bar of document.querySelectorAll(".job-pages")) {
+    bar.hidden = pages <= 1;
+    if (bar.hidden) continue;
+    if (!bar.childElementCount) {
+      const css = "button button-small button-outline";
+      const prev = button("Назад", "", null, css);
+      const next = button("Далее", "", null, css);
+      const select = node("select");
+      const range = node("span");
+      if (bar === document.querySelector(".job-pages"))
+        range.setAttribute("role", "status");
+      select.setAttribute("aria-label", "Страница загрузок");
+      const changePage = (index) => {
+        jobPage = index;
+        renderJobs();
+        const top = document.querySelector(".job-pages");
+        if (bar !== top) top.scrollIntoView({ block: "center" });
+        if (bar !== top || prev.disabled || next.disabled)
+          top.querySelector("select").focus({ preventScroll: true });
+      };
+      prev.onclick = () => changePage(jobPage - 1);
+      next.onclick = () => changePage(jobPage + 1);
+      select.onchange = () => changePage(select.selectedIndex);
+      bar.append(range, prev, select, next);
+    }
+    const [range, prev, select, next] = bar.children;
+    const start = jobPage * JOBS_PER_PAGE;
+    range.textContent = `${start + 1}–${Math.min(start + JOBS_PER_PAGE, total)} из ${total}`;
+    prev.disabled = jobPage === 0;
+    next.disabled = jobPage === pages - 1;
+    if (select.length !== pages)
+      select.replaceChildren(
+        ...Array.from(
+          { length: pages },
+          (_, i) => new Option(`Стр. ${i + 1} из ${pages}`),
+        ),
+      );
+    select.selectedIndex = jobPage;
+  }
+}
+const cards = createDownloadCards({
+  node,
+  icon,
+  button,
+  fileCount,
+  labels: jobLabels,
+  formatLabels,
+  control(target, command, ids, title) {
+    const run = () =>
+      withBusy(target, async () => {
+        await api("controlJobs", { ids, command });
+        await refresh(true);
+      });
+    if (command === "cancel")
+      confirmAction(
+        "Отменить загрузку?",
+        title +
+          " · " +
+          fileCount(ids.length) +
+          ". Уже сохранённые файлы останутся на компьютере.",
+        run,
+        "Отменить загрузку",
+      );
+    else void run();
+  },
+});
 function renderJobs() {
-  const key = JSON.stringify([state.jobs, jobFilter]);
-  if (key === jobsSignature) return;
-  jobsSignature = key;
-  const jobs = state.jobs || [];
-  $("jobs-count").textContent = jobs.length;
+  const paused = state.settings?.queuePaused;
+  const pauseId = state.settings.queuePauseId || "legacy";
+  // Jobs added during a global pause wait for explicit permission to start.
+  const jobs = paused
+    ? state.jobs.map((job) =>
+        job.status === "queued" && job.runDuringPause !== pauseId
+          ? { ...job, status: "paused" }
+          : job,
+      )
+    : state.jobs;
+  $("queue-paused").hidden = !paused;
+  const visible = groupDownloads(jobs, state.books, jobFilter);
+  const pages = Math.ceil(visible.length / JOBS_PER_PAGE);
+  jobPage = Math.max(0, Math.min(jobPage, pages - 1));
+  const start = jobPage * JOBS_PER_PAGE;
+  const page = visible.slice(start, start + JOBS_PER_PAGE);
+  const stats = summarizeJobs(jobs);
+  const hasCancelled = stats.cancelled > 0;
   const counts = [
     [
       "В процессе",
-      jobs.filter((j) =>
-        ["queued", "starting", "downloading"].includes(j.status),
-      ).length,
+      stats.active,
+      stats.transferring.length +
+        " в работе · " +
+        (stats.active - stats.transferring.length) +
+        " в очереди",
     ],
-    ["Сохранено", jobs.filter((j) => j.status === "completed").length],
-    ["На паузе", jobs.filter((j) => j.status === "paused").length],
-    ["Нужна помощь", jobs.filter((j) => j.status === "failed").length],
+    ["Сохранено", stats.completed],
+    ["На паузе", stats.paused],
+    ["Нужна помощь", stats.failed],
   ];
+  // A progress tick only needs to touch the changed rows on the current page.
+  cards.render(page, jobs, jobFilter);
+  const key = JSON.stringify([
+    jobs.length,
+    counts,
+    hasCancelled,
+    jobFilter,
+    visible.length,
+    jobPage,
+  ]);
+  if (key === jobsSignature) return;
+  $("jobs-count").textContent = visible.length;
+  $("jobs-caption").textContent =
+    bookCount(visible.length) +
+    (jobFilter === "all" ? "" : " по фильтру") +
+    " · " +
+    fileCount(jobs.length) +
+    " всего";
   $("queue-summary").replaceChildren(
-    ...counts.map(([label, count]) => {
+    ...counts.map(([label, count, detail]) => {
       const el = node("div", "queue-stat");
       el.append(node("span", "", label), node("strong", "", count));
+      if (detail && stats.active) el.append(node("small", "", detail));
       return el;
     }),
   );
-  const visible = jobs.filter(
-    (j) =>
-      jobFilter === "all" ||
-      (jobFilter === "active"
-        ? ["queued", "starting", "downloading", "paused"].includes(j.status)
-        : [jobFilter]
-      ).includes(j.status),
-  );
-  $("jobs").replaceChildren(...visible.map(renderJob));
-  $("empty-jobs").hidden = visible.length > 0;
-  document
-    .querySelectorAll("[data-job-filter]")
-    .forEach((b) =>
-      b.classList.toggle("active", b.dataset.jobFilter === jobFilter),
-    );
-}
-function renderJob(job) {
-  const row = node("article", "job-card");
-  const fileIcon = node("div", "job-file-icon");
-  fileIcon.append(icon(job.status === "completed" ? "check" : "file"));
-  row.append(fileIcon);
-  const body = node("div", "job-body"),
-    top = node("div", "job-top-line");
-  top.append(
-    node("strong", "job-title", job.bookTitle || "Книга"),
-    node(
-      "span",
-      `job-status ${job.status}`,
-      jobLabels[job.status] || job.status,
-    ),
-  );
-  body.append(
-    top,
-    node(
-      "div",
-      "job-filename",
-      `${job.filename || "Файл"} · ${formatLabels[job.format] || job.format || ""}`,
-    ),
-  );
-  if (job.folderRootId)
-    body.append(
-      node(
-        "div",
-        "job-destination",
-        `Папка: ${job.folderRootName || "Выбранная папка"}${job.actualFilename || job.path ? ` · ${job.actualFilename || job.path}` : ""}`,
-      ),
-    );
-  const total = Number(job.totalBytes) || 0,
-    received = Number(job.bytesReceived) || 0,
-    pct =
-      job.status === "completed"
-        ? 100
-        : total
-          ? Math.min(100, Math.max(0, (received / total) * 100))
-          : 0;
-  if (["downloading", "starting", "paused", "completed"].includes(job.status)) {
-    const track = node("div", "job-progress");
-    track.setAttribute("role", "progressbar");
-    track.setAttribute("aria-label", `Загрузка ${job.filename}`);
-    track.setAttribute("aria-valuemin", "0");
-    track.setAttribute("aria-valuemax", "100");
-    track.setAttribute("aria-valuenow", String(Math.round(pct)));
-    const bar = node("span");
-    bar.style.width = `${pct}%`;
-    track.append(bar);
-    body.append(track);
-    const bottom = node("div", "job-bottom-line");
-    bottom.append(
-      node(
-        "span",
-        "",
-        `${formatBytes(received)}${total ? ` из ${formatBytes(total)}` : ""}`,
-      ),
-      node("span", "", `${Math.round(pct)}%`),
-    );
-    body.append(bottom);
-  } else if (total)
-    body.append(node("div", "job-bottom-line", formatBytes(total)));
-  if (job.error) body.append(node("div", "job-error", job.error));
-  if (job.extractArchives) {
-    const p = job.postprocess || { status: "pending" };
-    const labels = {
-      pending:
-        "ZIP ожидает папки LitRes из загрузок Chrome и открытой страницы dowlit",
-      processing: "Распаковываем ZIP…",
-      completed: "ZIP распакован · исходный архив сохранён",
-      failed: "Не удалось распаковать ZIP",
-    };
-    const notice = node(
-      "div",
-      p.status === "failed" ? "job-error" : "job-processing",
-      labels[p.status] || labels.pending,
-    );
-    if (p.error) notice.append(document.createTextNode(`. ${p.error}`));
-    body.append(notice);
+  renderJobPages(visible.length, pages);
+  const empty = $("empty-jobs");
+  empty.hidden = visible.length > 0;
+  if (!empty.hidden) {
+    empty.querySelector("h2").textContent = jobs.length
+      ? "Нет загрузок с таким статусом"
+      : "Здесь появятся ваши загрузки";
+    empty.querySelector("p").hidden = jobs.length > 0;
+    empty.querySelector("button").hidden = jobs.length > 0;
   }
-  row.append(body);
-  const actions = node("div", "job-actions");
-  const add = (action, label, ico) => {
-    const b = button("", action, ico, "icon-button");
-    b.dataset.jobId = job.id;
-    b.title = label;
-    b.setAttribute("aria-label", `${label}: ${job.filename}`);
-    actions.append(b);
-  };
-  if (["downloading", "starting", "queued"].includes(job.status))
-    add("pause-job", "Приостановить", "pause");
-  if (job.status === "paused") add("resume-job", "Продолжить", "play");
-  if (["failed", "cancelled"].includes(job.status))
-    add("retry-job", "Повторить", "refresh");
-  if (["queued", "starting", "downloading", "paused"].includes(job.status))
-    add("cancel-job", "Отменить", "x");
-  if (job.extractArchives && job.postprocess?.status === "failed")
-    add("retry-processing", "Повторить распаковку", "refresh");
-  if (job.status === "completed" && (job.downloadId || job.folderRootId))
-    add("show-file", "Показать в папке", "folder");
-  row.append(actions);
-  return row;
+  document.querySelectorAll("[data-job-filter]").forEach((b) => {
+    const active = b.dataset.jobFilter === jobFilter;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+    if (b.dataset.jobFilter === "cancelled")
+      b.hidden = !active && !hasCancelled;
+  });
+  jobsSignature = key;
 }
 function renderSettings() {
   initializedSettings = true;
@@ -1043,6 +1062,7 @@ function renderSettings() {
     "concurrency",
     "intervalHours",
     "filenameTemplate",
+    "mp3Template",
   ])
     if (form.elements[name])
       form.elements[name].value =
@@ -1050,11 +1070,12 @@ function renderSettings() {
         {
           folder: "LitRes",
           destination: state.destination?.type || "downloads",
-          layout: "author-series",
-          audioFormat: "mp3-zip",
+          layout: "author-title",
+          audioFormat: "best",
           concurrency: 3,
           intervalHours: 6,
           filenameTemplate: "",
+          mp3Template: "",
         }[name];
   for (const name of [
     "monitoring",
@@ -1064,6 +1085,16 @@ function renderSettings() {
     "extractArchives",
   ])
     form.elements[name].checked = !!s[name];
+  const mp3 = form.elements.mp3Template.value;
+  form.elements.mp3Preset.value = [...form.elements.mp3Preset.options].some(
+    (o) => o.value === mp3,
+  )
+    ? mp3
+    : "manual";
+  for (const name of ["compareZip", "writeAudioTags"])
+    form.elements[name].checked = s[name] !== false;
+  form.elements.allTexts.checked = !!s.textFormats?.includes("all");
+  $("settings-text-formats").hidden = form.elements.allTexts.checked;
   $("settings-text-formats").replaceChildren(
     ...Object.entries(formatLabels)
       .filter(([f]) => !isKnownAudioFormat(f))
@@ -1073,7 +1104,9 @@ function renderSettings() {
         cb.type = "checkbox";
         cb.name = "textFormats";
         cb.value = value;
-        cb.checked = (s.textFormats || ["epub"]).includes(value);
+        cb.checked =
+          (s.textFormats || ["epub"]).includes(value) ||
+          (form.elements.allTexts.checked && value === "epub");
         el.append(cb, document.createTextNode(label));
         return el;
       }),
@@ -1087,20 +1120,44 @@ function updateFolderExample() {
   const form = $("settings-form"),
     folder = form.elements.folder.value.trim() || "LitRes",
     layout = form.elements.layout.value;
-  const path = [
-    form.elements.destination.value === "folder"
-      ? state.destination?.name || "Выбранная папка"
-      : "Загрузки Chrome",
-    ...(form.elements.destination.value === "folder" ? [] : [folder]),
-    ...(layout === "author-series"
-      ? ["Автор", "Серия"]
-      : ["author", "author-title"].includes(layout)
-        ? ["Автор"]
-        : []),
-    "Название [ID]",
-    "Формат",
-  ];
-  $("folder-example").textContent = path.join(" / ");
+  const manual = form.elements.mp3Preset.value === "manual";
+  $("mp3-manual").hidden = !manual;
+  $("settings-text-formats").hidden = form.elements.allTexts.checked;
+  const destination = form.elements.destination.value;
+  const file = {
+    filename: "00.mp3",
+    key: "a",
+    chapter: "Пролог",
+    format: "mp3-128",
+    id: "1",
+  };
+  const book = {
+    id: "1",
+    authors: ["Автор"],
+    narrators: ["Чтец"],
+    title: "Название",
+    series: [{ name: "Серия", order: 1 }],
+    files: [file],
+  };
+  const mp3Template = manual
+    ? form.elements.mp3Template.value.trim()
+    : form.elements.mp3Preset.value;
+  try {
+    const path = buildFilePath(book, file, {
+      folder,
+      layout,
+      mp3Template,
+      destination,
+    });
+    $("folder-example").textContent =
+      (destination === "folder"
+        ? state.destination?.name || "Выбранная папка"
+        : "Загрузки Chrome") +
+      " / " +
+      path.split("/").join(" / ");
+  } catch (error) {
+    $("folder-example").textContent = error.message;
+  }
 }
 async function saveSettings(event) {
   event.preventDefault();
@@ -1108,9 +1165,11 @@ async function saveSettings(event) {
     submit = form.querySelector("[type=submit]");
   await withBusy(submit, async () => {
     if (DEMO) throw new Error("Настройки в демо не сохраняются.");
-    const textFormats = [
-      ...form.querySelectorAll("[name=textFormats]:checked"),
-    ].map((x) => x.value);
+    const textFormats = form.elements.allTexts.checked
+      ? ["all"]
+      : [...form.querySelectorAll("[name=textFormats]:checked")].map(
+          (x) => x.value,
+        );
     if (!textFormats.length)
       throw new Error("Выберите хотя бы один формат электронной книги.");
     let notifications = form.elements.notifications.checked;
@@ -1139,6 +1198,12 @@ async function saveSettings(event) {
       saveMetadata: form.elements.saveMetadata.checked,
       saveCover: form.elements.saveCover.checked,
       filenameTemplate: form.elements.filenameTemplate.value.trim(),
+      mp3Template:
+        form.elements.mp3Preset.value === "manual"
+          ? form.elements.mp3Template.value.trim()
+          : form.elements.mp3Preset.value,
+      writeAudioTags: form.elements.writeAudioTags.checked,
+      compareZip: form.elements.compareZip.checked,
       extractArchives: form.elements.extractArchives.checked,
     };
     if (
@@ -1279,6 +1344,21 @@ function renderDetail(book) {
           : "Подтвердите вход, чтобы увидеть доступные форматы и скачать книгу.",
       ),
     );
+  const selectedFormats = new Set(
+    selectFiles(book, state.settings).map((f) => f.format),
+  );
+  if (byFormat.has("mp3-zip")) {
+    const hasTracks = [...byFormat.keys()].some(isMp3Track);
+    formats.append(
+      node(
+        "p",
+        "format-selection-help",
+        hasTracks
+          ? "ЛитРес предлагает отдельные MP3 и ZIP. Для одного комплекта дорожек выберите «Моя библиотека» при сохранении. Отмечайте ZIP вручную, только если нужен и сам архив."
+          : "ЛитРес предлагает MP3 в ZIP. Для прослушивания в плеере распакуйте архив.",
+      ),
+    );
+  }
   for (const [format, files] of byFormat) {
     const label = node("label", "format-option"),
       cb = node("input");
@@ -1286,12 +1366,7 @@ function renderDetail(book) {
     cb.type = "checkbox";
     cb.name = audio ? "detailAudio" : "detailText";
     cb.value = format;
-    cb.checked = audio
-      ? state.settings.audioFormat === "all" ||
-        state.settings.audioFormat === format
-      : (state.settings.textFormats || []).some(
-          (value) => value === "all" || value === format,
-        );
+    cb.defaultChecked = selectedFormats.has(format);
     if (cb.checked) label.classList.add("selected");
     const info = node("span");
     info.append(
@@ -1325,6 +1400,9 @@ function renderDetail(book) {
   save.disabled = authorized() && !formats.querySelector("input:checked");
   actions.append(save);
   root.append(actions);
+}
+function isMp3Track(format) {
+  return /^mp3(?:-\d+)?$/.test(format);
 }
 function customFormatSelection(overrides = null) {
   const source = overrides || state.settings;
@@ -1368,14 +1446,17 @@ function applyPreviewMode() {
   const overrides = {
     all: { allFormats: true },
     best: { bestAudio: true },
+    economy: { economy: true },
     custom: previewCustom,
     preferred: {},
   };
   previewOverrides = { ...previewBase, ...overrides[previewMode] };
   $("preview-custom-formats").hidden = previewMode !== "custom";
   $("preview-mode-help").textContent = {
-    all: "Все доступные полные файлы каждой книги, включая разные качества аудио. Фрагменты исключены.",
-    best: "Все полные текстовые форматы и все части MP3, M4B и M4A в лучшем доступном качестве для каждого формата. ZIP с MP3 добавим, только если нет отдельных MP3.",
+    all: "Оригиналы во всех доступных форматах, включая разные варианты качества и ZIP. Не меняем теги. Фрагменты исключены.",
+    economy:
+      "Все тексты и один аудиоформат на книгу. Сначала M4B, при его отсутствии MP3, затем M4A или ZIP.",
+    best: "Все полные текстовые форматы и все части MP3, M4B и M4A в лучшем доступном качестве для каждого формата. Сам ZIP сохраняем только при отсутствии отдельных дорожек.",
     custom:
       "Можно выбрать несколько текстовых и аудиоформатов. Если у книги их нет, она появится в списке недоступных.",
     preferred:
@@ -1406,7 +1487,9 @@ function renderCustomFormats() {
   ]) {
     const group = node("fieldset", "preview-format-group");
     group.append(node("legend", "", title));
-    for (const format of known.filter((f) => isAudioFormat(f) === audio)) {
+    const options = known.filter((f) => isAudioFormat(f) === audio);
+    if (audio) options.unshift("best");
+    for (const format of options) {
       const label = node("label"),
         check = node("input");
       check.type = "checkbox";
@@ -1416,7 +1499,11 @@ function renderCustomFormats() {
         previewCustom[audio ? "audioFormats" : "textFormats"].includes(format);
       label.append(
         check,
-        document.createTextNode(formatLabels[format] || format),
+        document.createTextNode(
+          format === "best"
+            ? "Лучшее аудио для каждой книги"
+            : formatLabels[format] || format,
+        ),
       );
       group.append(label);
     }
@@ -1567,6 +1654,7 @@ async function openPreview(ids, overrides = null, scope = "selection") {
       ? "custom"
       : "preferred";
   previewExtract = !!state.settings.extractArchives;
+  $("preview-compare-zip").checked = state.settings.compareZip !== false;
   $("detail-dialog").close();
   const dialog = $("preview-dialog");
   $("preview-title").textContent =
@@ -1603,7 +1691,13 @@ async function openPreview(ids, overrides = null, scope = "selection") {
   const opts = $("preview-format-options");
   opts.replaceChildren();
   for (const [value, label, help] of [
-    ["preferred", "Из настроек", "Ваш обычный набор"],
+    [
+      "preferred",
+      "Из настроек",
+      state.settings.audioFormat === "best"
+        ? "Тексты по выбору и лучшее аудио"
+        : formatLabels[state.settings.audioFormat] || "Ваш обычный набор",
+    ],
     [
       "custom",
       overrides && !overrides.allFormats
@@ -1611,8 +1705,9 @@ async function openPreview(ids, overrides = null, scope = "selection") {
         : "Выбрать форматы",
       "Один или несколько",
     ],
-    ["best", "Все тексты + лучшее аудио", "По одной версии каждого формата"],
-    ["all", "Все доступные", "Включая все варианты качества"],
+    ["best", "Моя библиотека", "Все тексты + лучшее аудио"],
+    ["economy", "Экономный", "Одна версия аудио"],
+    ["all", "Полный архив", "Все доступные форматы и качества"],
   ]) {
     const wrap = node("label", "preview-mode"),
       input = node("input"),
@@ -1700,6 +1795,8 @@ async function updatePreview() {
   $("preview-unavailable").hidden = true;
   $("preview-more").hidden = true;
   $("preview-size-note").hidden = true;
+  $("preview-audio-note").hidden = true;
+  $("preview-zip-switch").hidden = true;
   try {
     const ids = [...previewIds],
       refreshIds = previewRefreshIds,
@@ -1715,11 +1812,15 @@ async function updatePreview() {
     const overrides = {
       ...(previewOverrides || {}),
       extractArchives: previewExtract,
+      compareZip: $("preview-compare-zip").checked,
     };
     const plan = {
       files: [],
       totalBytes: 0,
       unknownSizeCount: 0,
+      checkCount: 0,
+      checkBytes: 0,
+      candidates: 0,
       skipped: 0,
       unavailable: [],
     };
@@ -1777,6 +1878,9 @@ async function updatePreview() {
       }
       if (part.planId) plans.push(part.planId);
       plan.files.push(...(part.files || []));
+      plan.checkCount += part.checkCount || 0;
+      plan.checkBytes += part.checkBytes || 0;
+      plan.candidates += part.candidates || 0;
       plan.totalBytes += Number(part.totalBytes) || 0;
       plan.unknownSizeCount += Number(part.unknownSizeCount) || 0;
       plan.skipped += Number(part.skipped) || 0;
@@ -1784,12 +1888,39 @@ async function updatePreview() {
     }
     previewPlans = plans;
     const files = plan.files || [];
+    const tracks = new Set(
+      files.filter((f) => isMp3Track(f.format)).map((f) => f.bookId),
+    );
+    const overlap = new Set(
+      files
+        .filter((f) => f.format === "mp3-zip" && tracks.has(f.bookId))
+        .map((f) => f.bookId),
+    );
+    if (overlap.size) {
+      const note = $("preview-audio-note");
+      note.textContent = `В плане есть и отдельные MP3, и архивы с MP3 от ЛитРес (${bookCount(overlap.size)}). Запись может занять место дважды. В режиме «Моя библиотека» сохраняем один комплект MP3.`;
+      note.hidden = false;
+    }
+    if (!overlap.size && (plan.candidates || plan.checkCount)) {
+      const note = $("preview-audio-note");
+      const local = !!previewRootId;
+      $("preview-zip-switch").hidden = !local || !plan.candidates;
+      note.textContent = !local
+        ? "Чтобы сравнить MP3 с ZIP и добавить теги, выберите локальную папку. Через загрузки Chrome сохранятся отдельные дорожки."
+        : plan.checkCount
+          ? "Сначала временно загрузим ZIP (" +
+            bookCount(plan.checkCount) +
+            (plan.checkBytes ? " · " + formatBytes(plan.checkBytes) : "") +
+            "). Если битрейт выше и все части на месте, возьмём их из архива. Иначе скачаем отдельные MP3. Временный архив удалим."
+          : "Сохраним отдельные дорожки без проверки ZIP.";
+      note.hidden = false;
+    }
     $("preview-summary").replaceChildren();
     for (const [value, label] of [
       [fileCount(files.length), "Будет скачано"],
       [
         `${plan.unknownSizeCount ? "от " : ""}${formatBytes(plan.totalBytes || 0)}`,
-        "Общий размер",
+        plan.checkCount ? "Оценка без временного ZIP" : "Общий размер",
       ],
       [String(plan.skipped || 0), "Уже сохранено или в очереди"],
     ]) {
@@ -2107,6 +2238,21 @@ const actionMap = {
       ...$("detail-content").querySelectorAll("[name=detailAudio]:checked"),
     ].map((n) => n.value);
     if (!textFormats.length && !audioFormats.length) return;
+    // Preserve quality selection when the user accepted the automatic choice.
+    // A single M4A/M4B checkbox can represent multiple bitrates.
+    const audioOptions = [
+      ...$("detail-content").querySelectorAll("[name=detailAudio]"),
+    ];
+    if (
+      state.settings.audioFormat === "best" &&
+      audioFormats.length &&
+      audioOptions.every((option) => option.checked === option.defaultChecked)
+    )
+      return openPreview(
+        [currentDetail],
+        { textFormats, audioFormats: ["best"] },
+        "book",
+      );
     return openPreview([currentDetail], { textFormats, audioFormats }, "book");
   },
   enqueue,
@@ -2157,7 +2303,7 @@ const actionMap = {
   "cancel-all": () =>
     confirmAction(
       "Отменить все загрузки?",
-      "Действующие передачи и ожидающие задания будут отменены. Уже сохранённые файлы останутся на компьютере.",
+      "Будут отменены все незавершённые загрузки, включая задания на паузе и других страницах. Сохранённые файлы останутся на компьютере.",
       () =>
         withBusy(null, async () => {
           await api("cancelAll");
@@ -2220,6 +2366,7 @@ document.addEventListener("click", async (event) => {
     }
     if (target.dataset.jobFilter) {
       jobFilter = target.dataset.jobFilter;
+      jobPage = 0;
       renderJobs();
       return;
     }
@@ -2257,6 +2404,7 @@ document.addEventListener("change", (event) => {
     updateSelection();
     return;
   }
+  if (target.name === "previewCompareZip") updatePreview();
   if (target.name === "previewExtractArchives") {
     previewExtract = target.checked;
     updatePreview();
@@ -2267,6 +2415,16 @@ document.addEventListener("change", (event) => {
     updatePreview();
   }
   if (["previewAudioFormats", "previewTextFormats"].includes(target.name)) {
+    if (target.name === "previewAudioFormats" && target.checked) {
+      for (const option of $("preview-custom-formats").querySelectorAll(
+        "[name=previewAudioFormats]",
+      ))
+        if (
+          option !== target &&
+          (target.value === "best" || option.value === "best")
+        )
+          option.checked = false;
+    }
     previewCustom = {
       audioFormats: [
         ...$("preview-custom-formats").querySelectorAll(
@@ -2342,9 +2500,23 @@ $("filter-duration").addEventListener("change", (event) => {
   renderCatalog();
   updateSelection();
 });
+if (DEMO) $("hall-settings").hidden = true;
+else {
+  $("hall-fields").innerHTML = rendererField();
+  watchRenderer();
+}
 $("settings-form").addEventListener("submit", saveSettings);
 $("settings-form").addEventListener("input", (event) => {
-  if (["folder", "layout", "destination"].includes(event.target.name))
+  if (
+    [
+      "folder",
+      "layout",
+      "destination",
+      "mp3Preset",
+      "mp3Template",
+      "allTexts",
+    ].includes(event.target.name)
+  )
     updateFolderExample();
   $("settings-save-status").textContent = "";
 });

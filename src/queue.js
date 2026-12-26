@@ -2,6 +2,12 @@ import { isCoverJob, nativeCover } from "./cover-source.js";
 // Persist intentions and reconcile Chrome or selected-folder transfer IDs.
 const ACTIVE = new Set(["starting", "downloading"]);
 const now = () => new Date().toISOString();
+// Older profiles have a pause switch but no pause ID. A new global pause
+// (including one caused by a lost login) invalidates every prior exception.
+const pauseId = (settings) =>
+  settings.queuePaused ? settings.queuePauseId || "legacy" : null;
+const canRun = (job, settings) =>
+  !settings.queuePaused || job.runDuringPause === pauseId(settings);
 export class DownloadQueue {
   constructor({
     database,
@@ -21,13 +27,60 @@ export class DownloadQueue {
     });
     this.chain = Promise.resolve();
     this.preparingCovers = new Map();
+    this.manifests = new Map();
   }
   serial(fn) {
     const next = this.chain.then(fn);
     this.chain = next.catch(() => {});
     return next;
   }
+  // Flush the paths actually used (including embedded chapters) only once
+  // per finished book instead of rewriting book.json after every track.
+  rememberBook(job) {
+    if (
+      job.folderRootId &&
+      this.downloads.finishBook &&
+      ["completed", "failed", "cancelled"].includes(job.status)
+    )
+      this.manifests.set(
+        JSON.stringify([job.accountId, job.bookId, job.folderRootId]),
+        job,
+      );
+  }
+  async finishBooks(jobs, account) {
+    if (!this.manifests.size) return;
+    const running = new Set(
+      jobs
+        .filter(
+          (j) =>
+            j.folderRootId &&
+            ["queued", "starting", "downloading"].includes(j.status),
+        )
+        .map((j) => JSON.stringify([j.accountId, j.bookId, j.folderRootId])),
+    );
+    for (const [key, job] of this.manifests) {
+      if (job.accountId !== account.id || running.has(key)) continue;
+      this.manifests.delete(key);
+      try {
+        await this.downloads.finishBook(job);
+      } catch (error) {
+        const current = await this.database.get("jobs", job.id);
+        if (current?.status === "completed")
+          await this.database.put("jobs", {
+            ...current,
+            manifestWarning: error.message,
+          });
+        this.changed();
+      }
+    }
+  }
   async write(job) {
+    if (
+      job.runDuringPause &&
+      job.status !== "queued" &&
+      !ACTIVE.has(job.status)
+    )
+      delete job.runDuringPause;
     const previous = await this.database.get("jobs", job.id);
     const comparable = (value) => {
       const { updatedAt, ...rest } = value || {};
@@ -36,8 +89,23 @@ export class DownloadQueue {
     if (comparable(previous) === comparable(job)) return job;
     job.updatedAt = now();
     await this.database.put("jobs", job);
+    this.rememberBook(job);
+    if (
+      job.audioCheck &&
+      ["completed", "cancelled", "failed"].includes(job.status)
+    )
+      await this.release([job]);
     this.changed();
     return job;
+  }
+  async release(jobs, options) {
+    if (!this.downloads.release) return;
+    try {
+      await this.downloads.release(jobs, options);
+    } catch (error) {
+      // Recovery retries stale temporary data at next startup.
+      console.warn("Не удалось освободить временный архив", error.message);
+    }
   }
   async ensureOwned(id) {
     const job = await this.database.get("jobs", id);
@@ -47,6 +115,7 @@ export class DownloadQueue {
   }
   async enqueue(items) {
     return this.serial(async () => {
+      const replaced = [];
       let queued = 0,
         skipped = 0;
       for (const item of items) {
@@ -60,6 +129,8 @@ export class DownloadQueue {
             previous.status,
           )
         ) {
+          if (item.audioCheck && previous?.audioCheck !== item.audioCheck)
+            replaced.push({ ...item, status: "skipped" });
           skipped++;
           continue;
         }
@@ -68,11 +139,15 @@ export class DownloadQueue {
           saved.presence === "present" &&
           (!item.folderRootId || saved.localRootId === item.folderRootId)
         ) {
+          if (item.audioCheck && previous?.audioCheck !== item.audioCheck)
+            replaced.push({ ...item, status: "skipped" });
           skipped++;
           continue;
         }
         if (item.accountId !== this.getAccount()?.id)
           throw new Error("Аккаунт изменился. Повторите выбор книг.");
+        if (previous?.audioCheck && previous.audioCheck !== item.audioCheck)
+          replaced.push({ ...previous, status: "superseded" });
         await this.write({
           ...item,
           status: "queued",
@@ -85,6 +160,7 @@ export class DownloadQueue {
         });
         queued++;
       }
+      if (replaced.length) await this.release(replaced);
       return { queued, skipped };
     }).then((result) => {
       void this.pump();
@@ -96,18 +172,23 @@ export class DownloadQueue {
       const account = this.getAccount();
       if (!account) return;
       const settings = await this.getSettings();
-      if (settings.queuePaused) return;
       const jobs = await this.database.all("jobs", account.id);
+      await this.finishBooks(jobs, account);
       let capacity =
         Math.max(1, Math.min(6, settings.concurrency || 3)) -
         jobs.filter((j) => ACTIVE.has(j.status)).length;
-      for (const job of jobs
-        .filter((j) => j.status === "queued")
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+      if (capacity <= 0) return;
+      const pending = jobs.filter(
+        (j) => j.status === "queued" && canRun(j, settings),
+      );
+      if (!pending.length) return;
+      for (const job of pending.sort((a, b) =>
+        a.createdAt.localeCompare(b.createdAt),
+      )) {
         if (capacity-- <= 0) break;
-        if ((await this.getSettings()).queuePaused) break;
+        if (!canRun(job, await this.getSettings())) break;
         if (this.getAccount()?.id !== account.id) break;
-        await this.write({
+        const starting = await this.write({
           ...job,
           status: "starting",
           ...(isCoverJob(job) && !job.folderRootId ? { coverToken: null } : {}),
@@ -125,6 +206,10 @@ export class DownloadQueue {
             job.downloadId == null
               ? []
               : await this.downloads.search({ id: job.downloadId });
+          if (!canRun(job, await this.getSettings())) {
+            await this.write({ ...starting, status: "paused" });
+            break;
+          }
           if (previousItem && (previousItem.paused || previousItem.canResume)) {
             await this.downloads.resume(previousItem.id);
             await this.track(job, previousItem.id);
@@ -144,9 +229,11 @@ export class DownloadQueue {
       }
       // Starting failures and immediately completed files release a slot.
       const remaining = await this.database.all("jobs", account.id);
+      const currentSettings = await this.getSettings();
       if (
-        !(await this.getSettings()).queuePaused &&
-        remaining.some((j) => j.status === "queued") &&
+        remaining.some(
+          (j) => j.status === "queued" && canRun(j, currentSettings),
+        ) &&
         remaining.filter((j) => ACTIVE.has(j.status)).length <
           Math.max(1, Math.min(6, settings.concurrency || 3))
       ) {
@@ -186,7 +273,7 @@ export class DownloadQueue {
         try {
           if (error) throw error;
           if (
-            (await this.getSettings()).queuePaused ||
+            !canRun(current, await this.getSettings()) ||
             this.getAccount()?.id !== job.accountId
           ) {
             await this.write({ ...current, status: "queued" });
@@ -214,21 +301,41 @@ export class DownloadQueue {
       )
       .finally(() => void this.pump());
   }
-  async applyItem(job, item) {
+  async applyItem(job, item, { poll = false } = {}) {
     const current = await this.database.get("jobs", job.id);
     if (!current) return;
+    // A progress lookup runs outside the serial queue. Never let its snapshot
+    // undo a pause, cancellation, completion or a new transfer of this file.
+    if (
+      poll &&
+      (current.accountId !== this.getAccount()?.id ||
+        current.status !== "downloading" ||
+        current.downloadId !== item.id ||
+        current.attempts !== job.attempts ||
+        current.updatedAt !== job.updatedAt)
+    )
+      return;
     const next = {
       ...current,
       downloadId: item.id,
       bytesReceived: item.bytesReceived || 0,
       totalBytes: item.totalBytes > 0 ? item.totalBytes : current.totalBytes,
       actualFilename: item.filename || current.actualFilename,
+      ...(item.stage || current.stage ? { stage: item.stage || "" } : {}),
     };
     if (item.state === "complete") {
       const actualSize =
         item.fileSize >= 0 ? item.fileSize : item.bytesReceived;
+      const processed =
+        item.folderRootId &&
+        current.audio &&
+        item.folderRootId === current.folderRootId &&
+        (item.tagsChanged || item.audioSource === "zip");
       const invalidSize =
-        current.size > 0 && actualSize >= 0 && actualSize !== current.size;
+        !processed &&
+        current.size > 0 &&
+        actualSize >= 0 &&
+        actualSize !== current.size;
       const invalidType =
         (!current.asset || isCoverJob(current)) &&
         /text\/html|application\/json/.test(item.mime || "");
@@ -241,12 +348,25 @@ export class DownloadQueue {
         next.status = "completed";
         next.error = null;
         next.completedAt = item.endTime || now();
+        const details = item.audioSource
+          ? {
+              audioSource: item.audioSource,
+              outputFormat: item.outputFormat,
+              chapter: item.chapter,
+              bitrate: item.bitrate,
+              audioNote: item.audioNote,
+              tagWarning: item.tagWarning,
+              tagsChanged: item.tagsChanged,
+            }
+          : {};
+        Object.assign(next, details);
         const previousFile = await this.database.get("files", current.id);
         const retainLocal =
           previousFile?.presenceSource === "filesystem" &&
           previousFile.downloadId === item.id;
         await this.database.put("files", {
           key: current.id,
+          ...details,
           accountId: current.accountId,
           bookId: current.bookId,
           fileKey: current.fileKey,
@@ -347,7 +467,9 @@ export class DownloadQueue {
   async reconcile() {
     await this.serial(async () => {
       const account = this.getAccount();
-      for (const job of await this.database.all("jobs")) {
+      const jobs = await this.database.all("jobs");
+      await this.release(jobs, { reconcile: true });
+      for (const job of jobs) {
         if (!["starting", "downloading", "paused"].includes(job.status))
           continue;
         if (job.status === "paused" && job.downloadId == null) continue;
@@ -421,47 +543,142 @@ export class DownloadQueue {
     });
     void this.pump();
   }
-  async control(id, action) {
-    const result = await this.serial(async () => {
-      const job = await this.ensureOwned(id);
-      if (action === "cancel" || action === "pause") {
-        this.preparingCovers.get(id)?.abort();
-        this.preparingCovers.delete(id);
-      }
+  async controlChange(job, action, scope) {
+    const transition = (status, fields) => {
+      const next = { ...job, status, ...fields };
+      if (scope && status === "queued") next.runDuringPause = scope;
+      else delete next.runDuringPause;
+      return next;
+    };
+    if (action === "cancel" || action === "pause") {
+      if (
+        !ACTIVE.has(job.status) &&
+        job.status !== "queued" &&
+        !(action === "cancel" && job.status === "paused")
+      )
+        return;
+      this.preparingCovers.get(job.id)?.abort();
+      this.preparingCovers.delete(job.id);
       if (action === "cancel") {
-        if (
-          job.downloadId != null &&
-          !["completed", "failed", "cancelled"].includes(job.status)
-        )
-          await this.downloads.cancel(job.downloadId).catch(() => {});
-        await this.write({ ...job, status: "cancelled", error: null });
-      } else if (action === "pause") {
-        if (job.status === "downloading" && job.downloadId != null)
-          await this.downloads.pause(job.downloadId);
-        if (["queued", "downloading", "starting"].includes(job.status))
-          await this.write({ ...job, status: "paused" });
-      } else if (action === "resume") {
-        if (job.status !== "paused") return;
-        // Resumed transfers go through the same account and concurrency gates.
-        await this.write({ ...job, status: "queued" });
-      } else if (action === "retry") {
-        if (!["failed", "cancelled"].includes(job.status)) return;
-        const [item] =
-          job.downloadId == null
-            ? []
-            : await this.downloads.search({ id: job.downloadId });
-        const resumable = job.status !== "cancelled" && item?.canResume;
-        await this.write({
-          ...job,
-          status: "queued",
-          downloadId: resumable ? job.downloadId : null,
-          error: null,
-          bytesReceived: resumable ? job.bytesReceived : 0,
-        });
+        if (job.downloadId != null) {
+          try {
+            await this.downloads.cancel(job.downloadId);
+          } catch (error) {
+            // Chrome can drop a history entry while a command is pending.
+            // A transfer still in progress must not be reported as cancelled.
+            const [item] = await this.downloads.search({ id: job.downloadId });
+            if (item?.state === "in_progress") throw error;
+            if (item?.state === "complete") {
+              await this.applyItem(job, item);
+              return;
+            }
+          }
+        }
+        return transition("cancelled", { error: null });
+      }
+      if (job.status === "downloading" && job.downloadId != null)
+        await this.downloads.pause(job.downloadId);
+      return transition("paused");
+    }
+    // Resumed transfers go through the same account and concurrency gates.
+    // Jobs added during a global pause can still be marked as queued.
+    if (
+      action === "resume" &&
+      (job.status === "paused" ||
+        (scope && job.status === "queued" && job.runDuringPause !== scope))
+    )
+      return transition("queued");
+    if (action === "retry" && ["failed", "cancelled"].includes(job.status)) {
+      const [item] =
+        job.status === "cancelled" || job.downloadId == null
+          ? []
+          : await this.downloads.search({ id: job.downloadId });
+      const resumable = item?.canResume;
+      return transition("queued", {
+        downloadId: resumable ? job.downloadId : null,
+        error: null,
+        bytesReceived: resumable ? job.bytesReceived : 0,
+      });
+    }
+  }
+  async control(id, action) {
+    await this.serial(async () => {
+      const scope = pauseId(await this.getSettings());
+      const next = await this.controlChange(
+        await this.ensureOwned(id),
+        action,
+        scope,
+      );
+      if (next) {
+        await this.write(next);
+        if (action === "retry" && next.audioCheck) await this.release([next]);
       }
     });
     void this.pump();
-    return result;
+  }
+  async controlJobs(action, accountId, ids) {
+    if (!["pause", "resume", "cancel", "retry"].includes(action))
+      throw new Error("Неизвестная команда для загрузок.");
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.length > 50000 ||
+      ids.some((id) => typeof id !== "string" || !id.trim() || id.length > 1024)
+    )
+      throw new Error("Некорректный список загрузок.");
+    return this.controlBatch(action, accountId, new Set(ids));
+  }
+  controlAll(action, accountId) {
+    return this.controlBatch(action, accountId);
+  }
+  async controlBatch(action, accountId, selected) {
+    // Keep the whole command on one serial turn. In particular, cancelling a
+    // running download must not start a queued one before its turn to cancel.
+    const { error, updated } = await this.serial(async () => {
+      const assertOwner = () => {
+        if (!accountId || this.getAccount()?.id !== accountId)
+          throw new Error("Аккаунт изменился. Повторите действие.");
+      };
+      assertOwner();
+      const owned = await this.database.all("jobs", accountId);
+      const jobs = selected
+        ? owned.filter((job) => selected.has(job.id))
+        : owned;
+      // Validate the entire selection before affecting a single transfer.
+      if (selected && jobs.length !== selected.size)
+        throw new Error(
+          "Часть загрузок не найдена для текущего аккаунта. Обновите список.",
+        );
+      const scope = selected ? pauseId(await this.getSettings()) : null;
+      const updates = [];
+      let firstError;
+      for (const job of jobs) {
+        assertOwner();
+        if (action === "retry" && job.status !== "failed") continue;
+        try {
+          const next = await this.controlChange(job, action, scope);
+          if (next) updates.push({ ...next, updatedAt: now() });
+        } catch (error) {
+          // An individual Chrome failure must not leave the rest running.
+          firstError ??= error;
+        }
+      }
+      if (updates.length) {
+        assertOwner();
+        await this.database.putMany("jobs", updates);
+        for (const job of updates) this.rememberBook(job);
+        if (
+          (action === "retry" || action === "cancel") &&
+          updates.some((j) => j.audioCheck)
+        )
+          await this.release(updates);
+        this.changed();
+      }
+      return { error: firstError, updated: updates.length };
+    });
+    if (selected || action === "resume" || action === "retry") void this.pump();
+    if (error) throw error;
+    return { updated };
   }
   async checkFiles({ bookIds, rootId } = {}) {
     const account = this.getAccount();
@@ -504,7 +721,8 @@ export class DownloadQueue {
       (j) => j.status === "downloading",
     )) {
       const [item] = await this.downloads.search({ id: job.downloadId });
-      if (item) await this.serial(() => this.applyItem(job, item));
+      if (item)
+        await this.serial(() => this.applyItem(job, item, { poll: true }));
     }
   }
 }

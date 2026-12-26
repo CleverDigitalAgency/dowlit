@@ -17,15 +17,22 @@ export function bufferSize(w, h, dpr, limits, box) {
   ];
 }
 
-export function watchDisplay(canvas, renderer, resize) {
+function displayLimits(renderer) {
+  if (renderer.isWebGPURenderer) {
+    const max = renderer.backend.device.limits.maxTextureDimension2D;
+    return [max, max];
+  }
   const gl = renderer.getContext();
   const max = Math.min(
     renderer.capabilities.maxTextureSize,
     gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
   );
-  const limits = Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS), (n) =>
+  return Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS), (n) =>
     Math.min(n, max),
   );
+}
+export function watchDisplay(canvas, renderer, resize) {
+  const limits = displayLimits(renderer);
   let media,
     ratio,
     previous = "",

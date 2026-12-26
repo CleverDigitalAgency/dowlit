@@ -3,9 +3,9 @@ import { buildFilePath, selectFiles } from "./core.js";
 export const DEMO_SETTINGS = {
   folder: "LitRes",
   destination: "folder",
-  layout: "author-series",
+  layout: "author-title",
   textFormats: ["epub"],
-  audioFormat: "mp3-zip",
+  audioFormat: "best",
   concurrency: 3,
   monitoring: false,
   notifications: false,
@@ -251,7 +251,7 @@ export function createDemoState() {
       error: null,
     },
     stats: { total: 12, downloaded: 3, new: 3, active: 2, failed: 1 },
-    version: "1.7.0",
+    version: "1.8.0",
     jobs: [
       {
         id: "demo-1",
@@ -306,10 +306,28 @@ export function createDemoPreview(state, ids, overrides = {}) {
   const files = [],
     unavailable = [],
     settings = { ...state.settings, ...overrides };
+  let candidates = 0,
+    checkBytes = 0,
+    checkCount = 0;
   for (const id of ids) {
     const book = state.books.find((b) => b.id === id);
     if (!book) continue;
     const selected = selectFiles(book, settings);
+    const zip = book.files.find((f) => f.format === "mp3-zip");
+    if (
+      zip &&
+      selected.some((f) => /^mp3-\d+$/.test(f.format)) &&
+      !settings.allFormats &&
+      !settings.economy &&
+      (settings.bestAudio ||
+        (settings.audioFormats || [settings.audioFormat]).includes("best"))
+    ) {
+      candidates++;
+      if (settings.compareZip !== false) {
+        checkCount++;
+        checkBytes += zip.size;
+      }
+    }
     if (!selected.length)
       unavailable.push({
         id,
@@ -340,6 +358,9 @@ export function createDemoPreview(state, ids, overrides = {}) {
   }
   return {
     files,
+    checkBytes,
+    checkCount,
+    candidates,
     totalBytes: files.reduce((n, f) => n + f.size, 0),
     skipped: 0,
     unavailable,

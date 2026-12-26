@@ -413,6 +413,7 @@ test("preview retries unknown files and skips active intentions without writing 
     accountId: "1",
     bookId: "10",
     status: "paused",
+    url: "data:application/json;base64,dGVzdA==",
     downloadId: null,
     createdAt: "2025-01-01",
   });
@@ -423,6 +424,13 @@ test("preview retries unknown files and skips active intentions without writing 
     overrides: { allFormats: true },
   });
   assert.equal(plan.skipped, 1);
+  assert.ok(plan.files.every((file) => !("url" in file)));
+  const stored = await database.get("meta", "plan:" + plan.planId);
+  assert.ok(stored.files.every((file) => file.url));
+  const { jobs, books } = await background.getState();
+  assert.ok(!("url" in jobs[0]));
+  assert.equal(books[0].active, true);
+  assert.ok((await database.get("jobs", jobs[0].id)).url);
   assert.deepEqual(
     plan.files.map((file) => file.format),
     ["epub", "txt"],
@@ -618,6 +626,166 @@ test("local scan tracks edited and renamed books and distinguishes folders with 
   });
   await scan([]);
   assert.equal((await database.get("files", "1:10:f")).presence, "missing");
+});
+
+test("folder scans prefer exact paths and never mix equally sized variants of a book", async () => {
+  const database = memoryDatabase();
+  const background = await backgroundHarness(database);
+  await database.put("meta", {
+    key: "local-library-root",
+    name: "LitRes",
+    rootId: "root-a",
+  });
+  const file = (folder, format, name = "01.mp3") => ({
+    path: `${folder}/${format}/${name}`,
+    bookId: "10",
+    name,
+    size: 100,
+  });
+  const save = (format, name) =>
+    database.put("files", {
+      ...file("LitRes/Book", format, name),
+      key: format,
+      format,
+      state: "completed",
+    });
+  await save("mp3-128");
+  await save("mp3-64");
+  await save("mp3-320");
+  await save("a4.pdf", "same.pdf");
+  await save("a6.pdf", "same.pdf");
+  await database.put("files", {
+    ...file("LitRes/Book", "m4b", "book.m4b"),
+    key: "m4b",
+    format: "m4b",
+    actualFilename: "/Downloads/LitRes/Book/m4b/book (1).m4b",
+    state: "completed",
+  });
+  const result = await background.dispatch({
+    action: "recordLocalScan",
+    rootId: "root-a",
+    files: [
+      file("Moved", "mp3-64"),
+      file("Duplicate", "mp3-128"),
+      file("Book", "mp3-128"),
+      file("Moved", "a6.pdf", "same.pdf"),
+      file("Book", "m4b", "book.m4b"),
+      file("Book", "m4b", "book (1).m4b"),
+    ],
+  });
+  const linked = async (key) => (await database.get("files", key)).localPath;
+  assert.equal(result.matched, 4);
+  assert.equal(await linked("mp3-128"), "Book/mp3-128/01.mp3");
+  assert.equal(await linked("mp3-64"), "Moved/mp3-64/01.mp3");
+  assert.equal(await linked("mp3-320"), undefined);
+  assert.equal(await linked("a6.pdf"), "Moved/a6.pdf/same.pdf");
+  assert.equal(await linked("a4.pdf"), undefined);
+  assert.equal(await linked("m4b"), "Book/m4b/book (1).m4b");
+});
+
+test("an inferred scan match must be unique in both directions and yield to exact paths", async () => {
+  const database = memoryDatabase();
+  const background = await backgroundHarness(database);
+  await database.put("meta", {
+    key: "local-library-root",
+    name: "LitRes",
+    rootId: "root-a",
+  });
+  const file = (dir, name) => ({
+    path: dir + "/mp3-128/" + name,
+    bookId: "10",
+    name,
+    size: 100,
+  });
+  const save = (key, dir, name) =>
+    database.put("files", {
+      ...file("LitRes/" + dir, name),
+      key,
+      format: "mp3-128",
+      state: "completed",
+    });
+  await save("two-copies", "Old", "01.mp3");
+  await save("other", "Old", "02.mp3");
+  await save("exact", "Book", "02.mp3");
+  await save("candidate-a", "Old", "03.mp3");
+  await save("candidate-b", "Old", "03.mp3");
+  const result = await background.dispatch({
+    action: "recordLocalScan",
+    rootId: "root-a",
+    files: [
+      file("Book", "01.mp3"),
+      file("Copy", "01.mp3"),
+      file("Book", "02.mp3"),
+      file("Book", "03.mp3"),
+    ],
+  });
+  assert.equal(result.matched, 1);
+  assert.equal(
+    (await database.get("files", "exact")).localPath,
+    "Book/mp3-128/02.mp3",
+  );
+  for (const key of ["two-copies", "other", "candidate-a", "candidate-b"])
+    assert.equal((await database.get("files", key)).localPath, undefined);
+});
+
+test("controlJobs rejects malformed and mixed-owner requests before touching any jobs", async () => {
+  const database = memoryDatabase();
+  const bg = await backgroundHarness(database);
+  await bg.dispatch({ action: "pauseAll" });
+  const jobs = ["1", "2"].map((accountId) => ({
+    accountId,
+    id: accountId + ":10:track",
+    createdAt: new Date().toISOString(),
+    status: "paused",
+  }));
+  await database.putMany("jobs", jobs);
+  const send = (ids, command = "cancel") =>
+    bg.dispatch({ action: "controlJobs", ids, command });
+  const own = jobs[0].id;
+  for (const ids of [undefined, null, [], [""], [123], own, [own, {}]])
+    await assert.rejects(send(ids), /список загрузок/);
+  await assert.rejects(send([own], "cancelAll"), /команда/);
+  await assert.rejects(send([own, jobs[1].id]), /аккаунта/);
+  await assert.rejects(send([own, "stale"]), /аккаунта/);
+  assert.deepEqual(await database.all("jobs"), jobs);
+  assert.deepEqual(await send([own]), { updated: 1 });
+  assert.equal((await database.get("jobs", own)).status, "cancelled");
+  assert.deepEqual(await database.get("jobs", jobs[1].id), jobs[1]);
+});
+
+test("selective resume leaves global pause enabled and a second pause stops the group", async () => {
+  const database = memoryDatabase();
+  const started = [];
+  const stopped = [];
+  const bg = await backgroundHarness(database, null, ({ chrome }) => {
+    chrome.downloads.download = async (options) =>
+      started.push(options.filename);
+    chrome.downloads.pause = async (id) => stopped.push(id);
+  });
+  const jobs = ["other", "selected"].map((id) => ({
+    id,
+    accountId: "1",
+    path: id + ".mp3",
+    status: "queued",
+    attempts: 0,
+    createdAt: new Date().toISOString(),
+  }));
+  await database.putMany("jobs", jobs);
+  await bg.dispatch({ action: "pauseAll" });
+  const before = (await bg.getState()).settings.queuePauseId;
+  await bg.dispatch({
+    action: "controlJobs",
+    ids: ["selected"],
+    command: "resume",
+  });
+  await settle();
+  assert.deepEqual(started, ["selected.mp3"]);
+  assert.equal((await bg.getState()).settings.queuePaused, true);
+  assert.equal((await database.get("jobs", "other")).status, "paused");
+  await bg.dispatch({ action: "pauseAll" });
+  assert.deepEqual(stopped, [1]);
+  assert.notEqual((await bg.getState()).settings.queuePauseId, before);
+  assert.equal((await database.get("jobs", "selected")).status, "paused");
 });
 
 test("archive processing leases prevent duplicate work and allow explicit retry after failure", async () => {

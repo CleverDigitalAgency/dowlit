@@ -828,8 +828,15 @@ async function writeJournal(dir, name, entry, signal) {
 }
 
 export async function applyRenames(root, plan, options = {}) {
-  const { renamed, errors } = await applyFilePlan(root, plan, options, false);
-  return { renamed, errors };
+  const { renamed, errors, operationId } = await applyFilePlan(
+    root,
+    plan,
+    options,
+    false,
+  );
+  return options.sidecars
+    ? { renamed, errors, operationId }
+    : { renamed, errors };
 }
 
 export function applyAudioBatch(root, plan, options = {}) {
@@ -850,7 +857,7 @@ export function applyAudioBatch(root, plan, options = {}) {
 async function applyFilePlan(
   root,
   plan,
-  { onCheck, onProgress, signal, alreadyLocked = false },
+  { onCheck, onProgress, signal, alreadyLocked = false, sidecars },
   audio,
 ) {
   const action = async () => {
@@ -862,6 +869,7 @@ async function applyFilePlan(
     if (errors.length || !active.length) return result;
     const operationId = `${new Date().toISOString().replace(/[:.]/g, "-")}_${uuid()}`;
     const journal = audio ? "audio-journal.json" : "rename-journal.json";
+    const compact = audio || !!sidecars;
     const paths = active.map(({ from, to }) => ({ from, to }));
     let journalDirectory;
     for (const item of active) {
@@ -874,16 +882,24 @@ async function applyFilePlan(
         result.operationId = operationId;
         journalDirectory = backup.operation;
         // Keep a large batch's plan separate so checkpoints stay constant-size.
-        if (audio && !successes.length)
+        if (compact && !successes.length)
           await writeJournal(
             journalDirectory,
-            "audio-plan.json",
+            audio ? "audio-plan.json" : "rename-plan.json",
             { operationId, plan: paths },
             signal,
           );
+        // A library reorganisation can refresh the file map while moving
+        // its book.json. Write both changes together under the same backup.
+        const replacement = sidecars?.get(from);
+        if (
+          replacement &&
+          (!/(^|\/)book\.json$/.test(from) || !/(^|\/)book\.json$/.test(to))
+        )
+          throw new Error("Ожидался файл book.json.");
         const output = changes
           ? await writeMetadata(file, changes, { filename: from })
-          : file;
+          : replacement || file;
         stop(signal);
         await writeJournal(
           journalDirectory,
@@ -891,7 +907,7 @@ async function applyFilePlan(
           {
             operationId,
             pending: { from, to },
-            ...(audio
+            ...(compact
               ? { completed: successes.length }
               : { renamed, plan: paths }),
           },

@@ -24,7 +24,9 @@ import {
 } from "./cabinet-shelves.js";
 import { formatBytes } from "./core.js";
 import { startLocalProcessing } from "./postprocess.js";
+import { rendererField, watchRenderer } from "./hall/render-settings.js";
 
+watchRenderer();
 const $ = (s) => document.querySelector(s),
   $$ = (s) => [...document.querySelectorAll(s)];
 const room = $(".dl-room"),
@@ -1876,7 +1878,8 @@ async function handle(action) {
                 : "Посмотреть зал с примерами в новой вкладке") +
               "</small></span>" +
               icon("ArrowUpRight"),
-          ),
+          ) +
+          rendererField(),
       );
       break;
     case "layout":

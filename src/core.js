@@ -1,3 +1,4 @@
+import { chapterName } from "./chapter-name.js";
 // Pure, environment-independent library and download planning helpers.
 const AUDIO_TYPES = {
   standard_quality_mp3: ["mp3-128", "MP3 128"],
@@ -264,7 +265,14 @@ export function normalizeFiles(raw) {
           group.fragment === true,
         extension: extension || null,
         ...(bitrate ? { bitrate } : {}),
-        ...(number(source.track) ? { track: number(source.track) } : {}),
+        ...(source.track != null && /^\d+$/.test(String(source.track))
+          ? { track: number(source.track) }
+          : {}),
+        ...(number(source.seconds) ? { seconds: number(source.seconds) } : {}),
+        ...(kind === "audio" &&
+        typeof (source.chapter ?? source.title) === "string"
+          ? { chapter: (source.chapter ?? source.title).slice(0, 512) }
+          : {}),
       });
     }
   }
@@ -296,14 +304,90 @@ export function safeSegment(value, maxLength = 100) {
   return output.replace(/[. ]+$/g, "") || "_";
 }
 
-function hash(value) {
-  let result = 2166136261;
-  for (const char of String(value))
-    result = Math.imul(result ^ char.codePointAt(0), 16777619);
-  return (result >>> 0).toString(16).padStart(8, "0");
+// Preserve words and the main title, including internal dots such as "1984. Том 2".
+export function displayTitle(title) {
+  const whole = String(title || "Книга")
+    .normalize("NFC")
+    .trim();
+  const main = whole.split(/[.:]\s+(?=\p{Lu})/u)[0];
+  const keep =
+    main.length >= 22 &&
+    !/^(том|часть|книга|выпуск|сезон)\s*\d+/i.test(whole.slice(main.length + 2))
+      ? main
+      : whole;
+  const limit = safeSegment(keep, 166);
+  if (
+    limit.length < keep.length &&
+    keep.startsWith(limit) &&
+    /\S$/u.test(limit) &&
+    /^\S/.test(keep.slice(limit.length)) &&
+    limit.includes(" ")
+  )
+    return limit.slice(0, limit.lastIndexOf(" "));
+  return limit;
 }
 
-export function buildFilePath(book, file, settings = {}) {
+const indexedFiles = new WeakMap();
+export const isMp3 = (format) => /^mp3(?:-\d+)?$/i.test(format);
+export function audioPosition(book, file) {
+  const files = book.files;
+  if (Array.isArray(files)) {
+    if (!indexedFiles.has(files)) {
+      const groups = new Map(),
+        index = new Map();
+      for (const f of files) {
+        if (f.fragment) continue;
+        if (!groups.has(f.format)) groups.set(f.format, []);
+        groups.get(f.format).push(f);
+      }
+      for (const parts of groups.values()) {
+        const tagged = parts.every((f) => Number.isInteger(f.track));
+        const ordinals = parts.map((f) =>
+          tagged
+            ? f.track
+            : Number(
+                /^(?:(?:глава|часть|chapter|track|part)[ _.-]*)?(\d{1,6})(?=[\s._—–-])/iu.exec(
+                  f.filename,
+                )?.[1],
+              ),
+        );
+        if (
+          !ordinals.includes(NaN) &&
+          new Set(ordinals).size === parts.length
+        ) {
+          const byEntry = new Map(parts.map((f, i) => [f, ordinals[i]]));
+          parts.sort((a, b) => byEntry.get(a) - byEntry.get(b));
+        }
+        parts.forEach((f, i) =>
+          index.set(f.key ?? f, { track: i + 1, total: parts.length }),
+        );
+      }
+      indexedFiles.set(files, index);
+    }
+    const info = indexedFiles.get(files).get(file.key ?? file);
+    if (info) return info;
+  }
+  return {
+    track: Number(file.track || /^\d+/.exec(file.filename)?.[0]) || 1,
+    total: Number(file.total) || 1,
+  };
+}
+export function fileChapter(book, file) {
+  return (
+    chapterName(file.chapter, book) ||
+    chapterName(file.title, book) ||
+    (/^(?:(?:глава|часть|chapter|track|part)[ ._-]*)?\d+[\s._—–-]+/iu.test(
+      file.filename,
+    )
+      ? chapterName(file.filename, book)
+      : "")
+  );
+}
+export function numberedMp3(track, total, chapter = "") {
+  const n = String(track).padStart(Math.max(3, String(total).length), "0");
+  return n + (chapter ? " — " + safeSegment(chapter, 170) : "") + ".mp3";
+}
+export function bookFolder(book, settings = {}) {
   const folder = String(
     settings.destination === "folder" ? "" : settings.folder || "LitRes",
   )
@@ -311,29 +395,67 @@ export function buildFilePath(book, file, settings = {}) {
     .filter(Boolean)
     .map((part) => safeSegment(part, 60))
     .slice(0, 5);
-  const bookName = `${safeSegment(book.title, 72)} [${safeSegment(book.id, 32)}]`;
-  const layout = settings.layout || "author-series";
-  if (["author-series", "author-title", "author"].includes(layout))
-    folder.push(
-      safeSegment(book.authors?.slice(0, 2).join(", ") || "Без автора", 70),
-    );
-  if (layout === "author-series" && book.series?.[0]?.name)
-    folder.push(safeSegment(book.series[0].name, 60));
-  folder.push(bookName);
-  if (file.format === "metadata" || file.format === "cover")
-    return [...folder, safeSegment(file.filename, 90)].join("/");
-  folder.push(safeSegment(file.format || "other", 30));
-  if (settings.filenameTemplate?.trim()) {
-    folder.push(formatFilenameTemplate(book, file, settings.filenameTemplate));
-    return folder.join("/");
-  }
-  const original = String(file.filename || "file");
-  const extension = /((?:\.[a-z0-9]{1,8}){1,2})$/i.exec(original)?.[1] || "";
-  const stem = extension ? original.slice(0, -extension.length) : original;
-  const identity = safeSegment(file.id || hash(file.key || original), 24);
-  const suffix = ` [${identity}-${hash(file.key || `${file.fileType}:${original}`)}]${extension}`;
-  folder.push(`${safeSegment(stem, 85)}${suffix}`);
+  const layout = settings.layout || "author-title";
+  if (
+    ["author-series", "author-title", "author", "author-narrator"].includes(
+      layout,
+    )
+  )
+    folder.push(safeSegment(book.authors?.join(", ") || "Без автора", 160));
+  const series = book.series?.[0];
+  if (layout === "author-series" && series?.name)
+    folder.push(safeSegment(series.name, 160));
+  const prefix =
+    layout === "author-series" &&
+    series?.name &&
+    series.order != null &&
+    String(series.order).trim()
+      ? safeSegment(String(series.order).padStart(2, "0"), 12) + " — "
+      : "";
+  folder.push(
+    prefix +
+      displayTitle(book.title) +
+      (book.editionSuffix
+        ? " (" + safeSegment(book.editionSuffix, 54) + ")"
+        : ""),
+  );
+  if (layout === "author-narrator" && book.narrators?.length)
+    folder.push(safeSegment(book.narrators.join(", "), 155));
   return folder.join("/");
+}
+
+export function buildFilePath(book, file, settings = {}) {
+  const folder = bookFolder(book, settings);
+  if (file.format === "metadata" || file.format === "cover")
+    return folder + "/" + safeSegment(file.filename, 90);
+  const base = folder + "/" + safeSegment(file.format || "other", 30) + "/";
+  const mp3 = isMp3(file.format);
+  const template = (
+    mp3
+      ? (settings.mp3Template ?? settings.filenameTemplate)
+      : settings.filenameTemplate
+  )?.trim();
+  if (template) return base + formatFilenameTemplate(book, file, template);
+  const { track, total } = audioPosition(book, file);
+  if (mp3) return base + numberedMp3(track, total, fileChapter(book, file));
+  const ext = extensionOf(file);
+  const ordinal =
+    total > 1
+      ? String(track).padStart(Math.max(3, String(total).length), "0") + " — "
+      : "";
+  return base + ordinal + displayTitle(book.title) + (ext ? "." + ext : "");
+}
+function extensionOf(file) {
+  const original = String(file.filename || "file");
+  const extension =
+    file.extension ||
+    /\.((?:mp3|fb2|txt|rtf)\.zip|ios\.epub|a[46]\.pdf|mobi\.prc|[a-z0-9]{1,12})$/i.exec(
+      original,
+    )?.[1] ||
+    "";
+  if (extension && !/^[a-z0-9][a-z0-9.-]{0,30}$/i.test(extension))
+    throw new Error("Некорректное расширение файла");
+  return extension;
 }
 
 export function formatFilenameTemplate(book, file, template) {
@@ -346,23 +468,12 @@ export function formatFilenameTemplate(book, file, template) {
       "Маска имени должна быть короче 300 символов и не содержать разделителей папок",
     );
   const original = String(file.filename || "file");
-  const ext =
-    file.extension ||
-    /\.((?:fb2|txt|rtf)\.zip|ios\.epub|a[46]\.pdf|mobi\.prc|[a-z0-9]{1,12})$/i.exec(
-      original,
-    )?.[1] ||
-    "";
-  if (ext && !/^[a-z0-9][a-z0-9.-]{0,30}$/i.test(ext))
-    throw new Error("Некорректное расширение файла");
+  const ext = extensionOf(file);
   const stem =
     ext && original.toLowerCase().endsWith(`.${ext.toLowerCase()}`)
       ? original.slice(0, -ext.length - 1)
       : original;
-  const position = (book.files || [])
-    .filter((f) => f.format === file.format)
-    .findIndex((f) => f.key === file.key);
-  const track =
-    Number(file.track || /^\d+/.exec(stem)?.[0] || position + 1) || 1;
+  const { track, total } = audioPosition(book, file);
   const values = {
     author: book.authors?.join(", ") || "Без автора",
     title: book.title || "Книга",
@@ -370,6 +481,8 @@ export function formatFilenameTemplate(book, file, template) {
     series: book.series?.[0]?.name || "Без серии",
     seriesIndex: book.series?.[0]?.order || "",
     track,
+    total,
+    chapter: fileChapter(book, file),
     filename: stem,
     ext,
     format: file.format,
@@ -387,10 +500,14 @@ export function formatFilenameTemplate(book, file, template) {
         `Неизвестное поле маски: {${key}${width ? ":" + width : ""}}`,
       );
     const value = String(values[key] ?? "");
-    return width ? value.padStart(Number(width), "0") : value;
+    return width
+      ? value.padStart(Math.max(Number(width), String(total).length), "0")
+      : value;
   });
   if (ext && rendered.toLowerCase().endsWith(`.${ext.toLowerCase()}`))
     rendered = rendered.slice(0, -ext.length - 1);
+  if (template.includes("{chapter}") && !values.chapter)
+    rendered = rendered.replace(/(?:\s+[—–-]\s*|\s*[_—–-]\s*)$/u, "").trim();
   if (!rendered.trim() || /^[.\s]+$/.test(rendered))
     throw new Error("Маска создаёт пустое имя файла");
   return `${safeSegment(rendered, 160)}${ext ? "." + ext : ""}`;
@@ -486,12 +603,44 @@ export function selectFiles(book, settings = {}) {
   const files = (book.files || []).filter((file) => !file.fragment);
   if (settings.allFormats) return files;
   if (settings.bestAudio) return bestAudio(files);
+  if (
+    settings.economy ||
+    (!settings.audioFormats && settings.audioFormat === "economy")
+  ) {
+    const best = bestAudio(files);
+    const wanted = best.some((f) => f.format === "m4b")
+      ? "m4b"
+      : best.some((f) => isMp3(f.format))
+        ? "mp3"
+        : best.some((f) => f.format === "m4a")
+          ? "m4a"
+          : "mp3-zip";
+    return best.filter((f) =>
+      f.kind !== "audio"
+        ? settings.economy ||
+          (settings.textFormats || ["epub"]).some(
+            (t) => t === "all" || t === f.format,
+          )
+        : wanted === "mp3"
+          ? isMp3(f.format)
+          : f.format === wanted,
+    );
+  }
   const textFormats = Array.isArray(settings.textFormats)
     ? settings.textFormats
     : ["epub"];
   const audioFormats = Array.isArray(settings.audioFormats)
     ? settings.audioFormats
-    : [settings.audioFormat ?? "mp3-zip"];
+    : [settings.audioFormat ?? "best"];
+  // Unlike the full-library preset, an audio preference must respect
+  // the user's separate list of text formats.
+  if (audioFormats.includes("best"))
+    return bestAudio(files).filter(
+      (file) =>
+        file.kind === "audio" ||
+        textFormats.includes("all") ||
+        textFormats.includes(file.format),
+    );
   // No silent fallback: absence of the chosen format must be visible in preview.
   return files.filter((file) =>
     file.kind === "audio"

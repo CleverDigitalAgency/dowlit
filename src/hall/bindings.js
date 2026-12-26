@@ -18,9 +18,31 @@ const font = (size, weight, family) =>
   (family ||
     '-apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif');
 
+// The moving atlas and the stationary full-resolution print use the same
+// logical dimensions. Reuse line breaks, never glyph pixels or canvas state.
+const layouts = new Map();
+function lines(g, ...args) {
+  const key = JSON.stringify(args);
+  const hit = layouts.get(key);
+  if (hit) return hit;
+  const layout = measureLines(g, ...args);
+  if (layouts.size >= 512) layouts.delete(layouts.keys().next().value);
+  layouts.set(key, layout);
+  return layout;
+}
 // Fit whole words before resorting to a character break. Do not scale
 // horizontally: a badly condensed first line is particularly hard to scan.
-function lines(g, value, width, height, large, small, count, weight, family) {
+function measureLines(
+  g,
+  value,
+  width,
+  height,
+  large,
+  small,
+  count,
+  weight,
+  family,
+) {
   const words = value.trim().replace(/\s+/g, " ").slice(0, 360).split(" ");
   for (let size = large; size >= small; size -= 2) {
     g.font = font(size, weight, family);
@@ -77,17 +99,17 @@ function lines(g, value, width, height, large, small, count, weight, family) {
     return { list, size, weight, width, family };
   }
 }
-function draw(g, lay, x, y, colour) {
+// The optional writer receives the final lines and their font sizes for
+// placing GPU glyphs. Canvas painters use the exact same layout.
+function draw(g, lay, x, y, colour, write) {
   g.font = font(lay.size, lay.weight, lay.family);
   g.fillStyle = colour;
   const dy = lay.size * 1.095;
-  for (let i = 0; i < lay.list.length; i++)
-    g.fillText(
-      lay.list[i],
-      x,
-      Math.round(y + (i - (lay.list.length - 1) * 0.5) * dy),
-      lay.width,
-    );
+  for (let i = 0; i < lay.list.length; i++) {
+    const top = Math.round(y + (i - (lay.list.length - 1) * 0.5) * dy);
+    if (write) write(lay.list[i], x, top, lay.width, lay.size);
+    else g.fillText(lay.list[i], x, top, lay.width);
+  }
 }
 // Clothbound books use warm paper and dark ink. The gilt bands belong to
 // the spine, leaving the full central panel for the title and byline.
@@ -101,7 +123,7 @@ const cloth = [
   ["#75411f", "#ffedbf", "#dcbd91"],
   ["#5b3c52", "#f7e5d7", "#d6bfa9"],
 ];
-function hardback(g, b, seed, w, h) {
+function hardback(g, b, seed, w, h, write) {
   const [ink, paper, shade] = cloth[seed % cloth.length];
   const joint = Math.round(w * 0.115);
   const cx = (w + joint) / 2;
@@ -145,7 +167,7 @@ function hardback(g, b, seed, w, h) {
   g.textBaseline = "middle";
   if (author) {
     const by = lines(g, author, maxW, 86, 38, 32, 2, 620);
-    draw(g, by, cx, 66, ink);
+    draw(g, by, cx, 66, ink, write);
     g.fillStyle = ink;
     g.fillRect(cx - maxW * 0.33, 116, maxW * 0.66, 2);
   }
@@ -160,7 +182,7 @@ function hardback(g, b, seed, w, h) {
     700,
     "Georgia, 'Times New Roman', serif",
   );
-  draw(g, title, cx, author ? 225 : 183, "#24180f");
+  draw(g, title, cx, author ? 225 : 183, "#24180f", write);
   g.fillStyle = ink;
   for (const dx of [-18, 0, 18]) {
     const s = dx ? 5 : 9;
@@ -213,12 +235,12 @@ function illustrated(g, image, w, h, audio) {
   g.fillStyle = "#22130855";
   g.fillRect(2, h - 6, w - 4, 4);
 }
-export function paintCover(g, b, seed, w, h, image) {
+export function paintCover(g, b, seed, w, h, image, write) {
   g.beginPath();
   g.rect(0, 0, w, h);
   g.clip();
   if (image) return illustrated(g, image, w, h, b.kind === "audio");
-  if (b.kind !== "audio") return hardback(g, b, seed, w, h);
+  if (b.kind !== "audio") return hardback(g, b, seed, w, h, write);
   const [top, bottom] = colours[seed % colours.length];
   const tint = g.createLinearGradient(0, 0, w * 0.56, h);
   tint.addColorStop(0, top);
@@ -251,10 +273,10 @@ export function paintCover(g, b, seed, w, h, image) {
     author ? 4 : 6,
     670,
   );
-  draw(g, title, cx, author ? 128 : 190, "#fffdf4");
+  draw(g, title, cx, author ? 128 : 190, "#fffdf4", write);
   if (!author) return;
   const by = lines(g, author, maxW, 108, 46, 40, 2, 530);
   g.fillStyle = "#ffdc91a6";
   g.fillRect(cx - w * 0.23, 244, w * 0.46, 2);
-  draw(g, by, cx, 305, "#ffe4ae");
+  draw(g, by, cx, 305, "#ffe4ae", write);
 }

@@ -140,20 +140,125 @@ function audioBook(edition, rows, links, art) {
   });
 }
 
+// A generic archive may contain several books. Unlinked text formats
+// belong together only if the folder and filename stem also agree.
+function textBookKey(row, bookId = row.bookId) {
+  return row.extension === "zip"
+    ? "zip/" + row.path
+    : bookId
+      ? "id/" + bookId
+      : "file/" + directory(row.path) + "/" + stem(row);
+}
+
+// The Files view and import history share edition boundaries and the player’s
+// track order. Unlinked files must never be grouped by their display title.
+function groupShelfItems(items, resolve, playable) {
+  const groups = new Map();
+  const order = new Map();
+  const compare = new Intl.Collator("ru", {
+    numeric: true,
+    sensitivity: "base",
+  }).compare;
+  for (const item of items) {
+    const row = resolve(item);
+    const edition = row && playable.get(row.path)?.edition;
+    const text =
+      row &&
+      (row.kind === "text" ||
+        (row.kind === "archive" && row.extension !== "zip"));
+    const key = edition?.id
+      ? "audio/" + edition.id
+      : text
+        ? "text/" + textBookKey(row)
+        : "single/" + (item.key || item.path);
+    if (!groups.has(key)) {
+      const fields = row?.bookFields;
+      const metadata = row?.tags?.fields || row?.cachedFields;
+      groups.set(key, {
+        key,
+        kind:
+          edition || row?.kind === "audio" ? "audio" : text ? "text" : "file",
+        title:
+          fields?.title ||
+          edition?.title ||
+          metadata?.title ||
+          row?.title ||
+          (row ? stem(row) : item.originalPath.split("/").at(-1)),
+        author:
+          fields?.author ||
+          edition?.author ||
+          metadata?.artist ||
+          row?.author ||
+          "",
+        narrator: fields?.narrator || edition?.narrator || "",
+        version: edition?.version || "",
+        members: [],
+      });
+      if (edition) {
+        const tracks = edition.progress?.order?.length
+          ? orderedTracks(edition, edition.progress)
+          : edition.tracks;
+        tracks.forEach((track, i) => order.set(track.path, i));
+      }
+    }
+    groups.get(key).members.push(item);
+  }
+  for (const group of groups.values()) {
+    group.members.sort(
+      (a, b) =>
+        (order.get(a.path) ?? 0) - (order.get(b.path) ?? 0) ||
+        compare(a.path, b.path) ||
+        compare(a.originalPath || "", b.originalPath || ""),
+    );
+    if (!group.version)
+      group.version = [
+        ...new Set(
+          group.members
+            .map((r) => resolve(r)?.extension?.toUpperCase())
+            .filter(Boolean),
+        ),
+      ].join(" · ");
+  }
+  return [...groups.values()].sort(
+    (a, b) =>
+      compare(a.title, b.title) ||
+      compare(a.author, b.author) ||
+      compare(a.members[0].path, b.members[0].path),
+  );
+}
+
+export function groupOriginals(records, rows, playable) {
+  if (!records.length) return [];
+  const byPath = new Map(rows.map((row) => [row.path, row]));
+  return groupShelfItems(
+    records,
+    (r) => r.matched && byPath.get(r.path),
+    playable,
+  ).map(({ members, ...book }) => ({ ...book, records: members }));
+}
+
+export function groupLocalBooks(rows, playable) {
+  return groupShelfItems(rows, (row) => row, playable).map(
+    ({ members, ...book }) => ({
+      ...book,
+      files: members,
+      paths: members.map((file) => file.path),
+      size: members.reduce((total, file) => total + (file.size || 0), 0),
+      updatedAt: members.reduce(
+        (last, file) => Math.max(last, file.lastModified || 0),
+        0,
+      ),
+    }),
+  );
+}
+
 function textBooks(rootId, rows, links, art, reading, tags) {
   const groups = new Map();
   for (const row of rows) {
     if (row.kind !== "text" && row.kind !== "archive") continue;
     const saved = links.get(row.path);
     const bookId = saved?.bookId || row.bookId || "";
-    // Keep unlinked files in different folders separate. A generic archive
-    // might hold audio or several books, so it remains a distinct item.
-    const key =
-      row.extension === "zip"
-        ? "zip/" + row.path
-        : bookId
-          ? "id/" + bookId
-          : "file/" + directory(row.path) + "/" + stem(row);
+    const key = textBookKey(row, bookId);
     const rank = readerFormats.indexOf(row.extension);
     const position = reading.get(row.path);
     if (!groups.has(key)) groups.set(key, []);
@@ -286,9 +391,16 @@ export async function indexFolder(rootId, root, rows, config = {}) {
 export async function scanFolder(
   rootId,
   root,
-  { signal, onProgress, options, renames = [], organize = true } = {},
+  {
+    signal,
+    onProgress,
+    options,
+    renames = [],
+    organize = true,
+    alreadyLocked = false,
+  } = {},
 ) {
-  return withLibraryLock(root, async () => {
+  const scan = async () => {
     let rows = await scanDirectory(root, { signal, onProgress });
     const downloads = await downloadsAt(rootId);
     let identity = await reconcileFiles(rootId, root, rows, {
@@ -379,7 +491,8 @@ export async function scanFolder(
       ...index,
       warning,
     };
-  });
+  };
+  return alreadyLocked ? scan() : withLibraryLock(root, scan);
 }
 
 // Reuse titles within the current tab when only playback/reading progress

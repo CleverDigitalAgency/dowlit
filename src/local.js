@@ -1,3 +1,5 @@
+import { openOriginals } from "./originals-ui.js";
+import { listImportedOriginals } from "./import-originals.js";
 import { searchFilter, narratorCredit } from "./cabinet-shelves.js";
 import { audioBatchEditor } from "./audio-batch-ui.js";
 import { listening } from "./listening.js";
@@ -9,7 +11,17 @@ import {
 } from "./audio-catalog.js";
 import { openGroups } from "./audio-groups.js";
 import { infoForRows } from "./book-info.js";
-import { scanFolder } from "./cabinet-catalog.js";
+import { openDeviceCopy } from "./local-device.js";
+import { renderBookRows, visibleBooks } from "./local-book-rows.js";
+import {
+  groupLocalBooks,
+  groupOriginals,
+  scanFolder,
+} from "./cabinet-catalog.js";
+import {
+  previewLibraryLayout,
+  applyLibraryLayout,
+} from "./library-migration.js";
 import * as localFiles from "./local-files.js";
 import { listArchive, extractArchive } from "./archive.js";
 import {
@@ -25,6 +37,7 @@ import { createFolderAddress } from "./folder-address.js";
 const shell = parent !== window ? parent.dowlitShell : null;
 const $ = (id) => document.getElementById(id);
 const paths = {
+  send: "M21 3 3 10l7 3 3 8L21 3ZM10 13 21 3",
   heart:
     "M20.8 4.7a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.5a5.5 5.5 0 0 0 0-7.8Z",
   folder: "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v10H3V6Z",
@@ -128,7 +141,10 @@ let root = null,
   visible = [],
   selected = new Set(),
   kind = "all",
-  view = "list",
+  view = "books",
+  activeBooks = null,
+  syncBookSelection = null,
+  copyingToDevice = false,
   operation = null,
   scanController = null,
   editor = null,
@@ -137,6 +153,7 @@ let root = null,
   renameTemplate = "",
   archivePlans = [],
   coverUrl = null;
+const expandedBooks = new Set();
 const fields = {
   title: "Название",
   artist: "Автор / исполнитель",
@@ -205,7 +222,7 @@ function endBusy(op) {
   renderDirectoryTabs();
 }
 function assertIdle() {
-  if (operation || folderChanging)
+  if (operation || folderChanging || copyingToDevice)
     throw new Error(
       "Сейчас выполняется другая операция. Дождитесь её завершения.",
     );
@@ -225,7 +242,14 @@ async function refreshDirectories() {
   renderDirectoryTabs();
 }
 const audio = listening({ showError: displayError });
-let playable = new Map();
+const playable = new Map();
+function setPlayable(editions) {
+  activeBooks = null;
+  playable.clear();
+  for (const edition of editions)
+    for (const track of edition.tracks)
+      playable.set(track.path, { edition, track });
+}
 const portableToggle = $("portable-enabled"),
   historyToggle = $("portable-history");
 function showOptions(options, warning = "") {
@@ -266,9 +290,6 @@ async function updateIndex(result) {
         .catch(() => {});
     }
     showOptions(result.options, result.warning);
-    playable.clear();
-    for (const e of result.editions)
-      for (const t of e.tracks) playable.set(t.path, { edition: e, track: t });
     renderFiles();
     await audio.refresh();
   } catch (error) {
@@ -352,6 +373,11 @@ async function activateFolder(handle) {
   root = handle;
   // Identical filenames from different roots must never reuse each other's tags.
   rows = [];
+  activeBooks = null;
+  expandedBooks.clear();
+  importedSources = [];
+  sourceByPath.clear();
+  $("import-originals").hidden = true;
   playable.clear();
   selected.clear();
   localRootId = localFiles.getLibraryRootId(root);
@@ -394,6 +420,7 @@ async function chooseFolder() {
   } finally {
     folderChanging = false;
     renderDirectoryTabs();
+    renderSelection();
   }
 }
 async function selectFolder(target) {
@@ -412,6 +439,7 @@ async function selectFolder(target) {
   } finally {
     folderChanging = false;
     renderDirectoryTabs();
+    renderSelection();
   }
 }
 const watcher = watchFolder({
@@ -426,20 +454,22 @@ const watcher = watchFolder({
     $("permission-message").hidden = false;
   },
 });
-async function scan({ renames, options } = {}) {
+async function scan({ renames, options, completed } = {}) {
   if (!root) throw new Error("Сначала выберите папку с книгами.");
   const op = setBusy("scan", "Читаем вашу папку");
   scanController = op.controller;
   portableToggle.disabled = historyToggle.disabled = true;
   try {
     const old = new Map(rows.map((r) => [r.path, r]));
-    const result = await scanFolder(localFiles.getLibraryRootId(root), root, {
-      renames,
-      options,
-      signal: op.controller.signal,
-      onProgress: (p) =>
-        updateProgress(`${p.count || 0} файлов · ${p.path || ""}`),
-    });
+    const result =
+      completed ||
+      (await scanFolder(localFiles.getLibraryRootId(root), root, {
+        renames,
+        options,
+        signal: op.controller.signal,
+        onProgress: (p) =>
+          updateProgress(`${p.count || 0} файлов · ${p.path || ""}`),
+      }));
     const info = await infoForRows(localFiles.getLibraryRootId(root));
     rows = result.rows.map((r) => {
       r.bookFields = info.get(r.localId)?.fields;
@@ -451,6 +481,8 @@ async function scan({ renames, options } = {}) {
         : r;
     });
     localRootId = localFiles.getLibraryRootId(root) || null;
+    setPlayable(result.editions);
+    await refreshOriginals();
     if (localRootId) {
       for (let offset = 0; offset < rows.length; offset += 75) {
         if (op.controller.signal.aborted)
@@ -468,9 +500,6 @@ async function scan({ renames, options } = {}) {
         );
       }
     }
-    selected = new Set(
-      [...selected].filter((id) => rows.some((r) => r.id === id)),
-    );
     render();
     await updateIndex(result);
     watcher.start(root, rows);
@@ -537,9 +566,75 @@ function fileMatches(row, matches) {
     info?.track.searchTags,
     info?.edition.title,
     info?.edition.author,
+    info?.edition.narrator,
+    info?.edition.version,
     ...Object.values(tags),
   );
 }
+let importedSources = [];
+const sourceByPath = new Map();
+async function refreshOriginals() {
+  const id = localRootId;
+  const records = await listImportedOriginals(id, rows).catch(() => {
+    toast("Не удалось прочитать список исходников. Обновите файлы.");
+    return [];
+  });
+  if (id !== localRootId) return;
+  importedSources = records;
+  sourceByPath.clear();
+  for (const record of records)
+    if (record.matched) sourceByPath.set(record.path, record);
+  const button = $("import-originals");
+  button.hidden = !records.length;
+  button.textContent =
+    "Исходники · " + groupOriginals(records, rows, playable).length;
+  button.title = "Проверить исходники · " + filesCount(records.length);
+}
+function showOriginals(selectedPath) {
+  try {
+    assertIdle();
+    if (!localRootId || localFiles.getLibraryRootId(root) !== localRootId)
+      return;
+    openOriginals({
+      rootId: localRootId,
+      root,
+      groups: groupOriginals(importedSources, rows, playable),
+      selectedKey: sourceByPath.get(selectedPath)?.key,
+      icon,
+      filesCount,
+      async onChange() {
+        await refreshOriginals();
+        renderFiles();
+      },
+    });
+  } catch (error) {
+    displayError(error);
+  }
+}
+$("import-originals").onclick = () => showOriginals();
+
+function editLocalBook(book) {
+  assertIdle();
+  if (book.kind === "audio")
+    return editAudio(book.files, { title: book.title, book: true });
+  return openRename(book.files);
+}
+
+function sendLocalBook(book) {
+  assertIdle();
+  if (!localRootId || localFiles.getLibraryRootId(root) !== localRootId)
+    throw Error("Обновите список файлов и выберите книгу заново.");
+  openDeviceCopy({
+    book: { ...book, rootId: localRootId },
+    root,
+    filesCount,
+    icon,
+    onBusy(value) {
+      copyingToDevice = value;
+    },
+  });
+}
+
 function renderFiles() {
   const q = $("local-search").value.trim(),
     matches = searchFilter(q),
@@ -553,22 +648,51 @@ function renderFiles() {
           format) &&
       (!q || fileMatches(r, matches)),
   );
-  visible.sort((a, b) =>
-    sort === "size"
-      ? b.size - a.size
-      : sort === "modified"
-        ? b.lastModified - a.lastModified
-        : String(sort === "name" ? a.name : a.path).localeCompare(
-            String(sort === "name" ? b.name : b.path),
-            "ru",
-          ),
-  );
+  // Hidden matches must not leak into a bulk rename or tag edit.
+  if (selected.size) {
+    const shown = new Set(visible.map((row) => row.id));
+    for (const id of selected) if (!shown.has(id)) selected.delete(id);
+  }
   const list = $("local-files");
-  list.className = `local-files${view === "grid" ? " grid" : ""}`;
-  list.replaceChildren(...visible.map(renderRow));
+  list.className = "local-files " + view;
+  syncBookSelection = null;
+  let summary = filesCount(visible.length);
+  if (view === "books") {
+    activeBooks ??= groupLocalBooks(rows, playable);
+    const groups = visibleBooks(activeBooks, visible, sort);
+    const count = groups.filter(({ book }) => book.kind !== "file").length;
+    if (count)
+      summary = plural(count, "книга", "книги", "книг") + " · " + summary;
+    syncBookSelection = renderBookRows({
+      list,
+      groups,
+      selected,
+      expanded: expandedBooks,
+      icon,
+      filesCount,
+      renderRow,
+      renderSelection,
+      edit: editLocalBook,
+      send: sendLocalBook,
+      displayError,
+      revealMatches: !!q || !!format,
+    });
+  } else {
+    const compare = new Intl.Collator("ru", { numeric: true }).compare;
+    visible.sort((a, b) =>
+      sort === "size"
+        ? b.size - a.size
+        : sort === "modified"
+          ? b.lastModified - a.lastModified
+          : sort === "name"
+            ? compare(a.name, b.name)
+            : compare(a.path, b.path),
+    );
+    list.replaceChildren(...visible.map(renderRow));
+  }
   $("local-empty").hidden = !!visible.length;
   $("local-files").hidden = !visible.length;
-  $("local-visible-count").textContent = filesCount(visible.length);
+  $("local-visible-count").textContent = summary;
   $("local-footer-count").textContent =
     `Показано ${visible.length} из ${rows.length}`;
   document.querySelectorAll("[data-kind]").forEach((b) => {
@@ -642,6 +766,16 @@ function renderRow(row) {
   );
   path.title = row.path;
   main.append(path);
+  const original = sourceByPath.get(row.path);
+  if (original) {
+    const link = btn("Исходник", null, null, "original-link");
+    link.title = "Проверить исходный файл — " + original.originalPath;
+    link.onclick = (event) => {
+      event.stopPropagation();
+      showOriginals(row.path);
+    };
+    main.append(link);
+  }
   const format = el(
     "div",
     "local-file-format",
@@ -688,6 +822,8 @@ function renderRow(row) {
   return article;
 }
 function renderSelection() {
+  syncBookSelection?.(!!operation || folderChanging);
+  $("organize-library").disabled = !!operation || !rows.length;
   const chosen = selectedRows(),
     n = chosen.length,
     shown = visible.filter((r) => selected.has(r.id)).length;
@@ -695,6 +831,12 @@ function renderSelection() {
     (r) => r.kind === "audio",
   ).length;
   const batch = $("audio-batch");
+  $("local-batch-label").textContent =
+    view === "books" && !n
+      ? "Имена и теги · " + filesCount(audioCount)
+      : "Имена и теги";
+  batch.hidden = view === "books" && !audioCount;
+  $("audio-groups").hidden = view === "books" && !audioCount;
   batch.disabled = !!operation || !audioCount;
   $("audio-groups").disabled = !!operation || !audioCount;
   batch.title = audioCount
@@ -711,6 +853,9 @@ function renderSelection() {
     "extract-selected",
   ]) {
     const b = document.querySelector(`[data-action="${action}"]`);
+    b.hidden =
+      view === "books" &&
+      (!n || (action === "extract-selected" && !chosen.some(isZip)));
     b.disabled =
       !!operation ||
       !n ||
@@ -742,6 +887,7 @@ async function cacheTags(row, file, tags) {
     format: tags.format,
   });
   row.cachedFields = fields;
+  activeBooks = null;
 }
 function supports(tags) {
   return (
@@ -1254,6 +1400,224 @@ async function applyRename() {
     ],
   );
 }
+const layoutDialog = $("layout-dialog");
+let layoutReview, layoutController;
+const excludedBooks = new Set();
+function invalidateLayout() {
+  layoutController?.abort();
+  layoutReview = null;
+  $("layout-apply").disabled = true;
+  $("layout-all-label").hidden = true;
+  $("layout-list").replaceChildren();
+  $("layout-summary").textContent = "";
+  $("layout-overview").textContent = "Обновите план после изменения маски.";
+}
+function layoutSummary() {
+  const available = layoutReview.entries.filter(
+    (entry) => !entry.checkbox.disabled,
+  );
+  const chosen = available.filter((entry) => entry.checkbox.checked);
+  const items = chosen.flatMap((entry) => entry.group.items);
+  const size = items.reduce((total, item) => total + item.sourceSize, 0);
+  $("layout-all-label").hidden = available.length < 2;
+  $("layout-all").checked =
+    !!available.length && chosen.length === available.length;
+  $("layout-all").indeterminate =
+    !!chosen.length && chosen.length < available.length;
+  $("layout-apply").disabled = !chosen.length;
+  $("layout-summary").textContent = chosen.length
+    ? filesCount(items.length) +
+      " · Оригиналы в .dowlit-backups займут " +
+      formatBytes(size) +
+      "."
+    : available.length
+      ? "Выберите книги для переноса."
+      : "Файлы останутся на месте.";
+}
+function layoutEntry(group) {
+  const holder = el("div", "layout-entry");
+  const checkbox = el("input");
+  checkbox.type = "checkbox";
+  checkbox.disabled = !!group.conflict;
+  checkbox.checked = !checkbox.disabled && !excludedBooks.has(group.id);
+  checkbox.setAttribute("aria-label", "Перенести «" + group.title + "»");
+  checkbox.onchange = () => {
+    if (checkbox.checked) excludedBooks.delete(group.id);
+    else excludedBooks.add(group.id);
+    layoutSummary();
+  };
+  const details = el("details"),
+    summary = el("summary");
+  summary.append(el("strong", "", group.title));
+  if (group.conflict)
+    summary.append(
+      el("small", "layout-issue", "Пропустим · " + group.conflict),
+    );
+  else
+    summary.append(
+      el("small", "", filesCount(group.items.length) + " → " + group.folder),
+    );
+  details.append(summary);
+  details.ontoggle = () => {
+    if (!details.open || details.childElementCount > 1) return;
+    for (const item of group.items) {
+      if (item.from === item.to)
+        details.append(
+          el("div", "rename-path old", "Обновим пути в " + item.to),
+        );
+      else
+        details.append(
+          el("div", "rename-path old", item.from),
+          el("div", "rename-path", "→ " + item.to),
+        );
+    }
+  };
+  holder.append(checkbox, details);
+  return { group, holder, checkbox, details };
+}
+async function previewLayout() {
+  invalidateLayout();
+  const controller = (layoutController = new AbortController());
+  const id = localRootId;
+  $("layout-overview").textContent = "Проверяем книги…";
+  layoutDialog.querySelector(".dialog-inline-error")?.remove();
+  const groups = await previewLibraryLayout(
+    id,
+    root,
+    rows,
+    {
+      layout: $("layout-style").value,
+      mp3Template: $("layout-mp3").value.trim(),
+      filenameTemplate: $("layout-other").value.trim(),
+    },
+    {
+      signal: controller.signal,
+      onProgress: ({ completed, total }) => {
+        if (!controller.signal.aborted)
+          $("layout-overview").textContent =
+            "Проверяем книги · " + completed + " из " + total;
+      },
+    },
+  );
+  if (controller.signal.aborted || !layoutDialog.open || id !== localRootId)
+    return;
+  const entries = groups
+    .filter((g) => g.conflict || g.items.length)
+    .map(layoutEntry);
+  layoutReview = { id, entries };
+  $("layout-list").replaceChildren(...entries.map((e) => e.holder));
+  if (entries.length === 1) entries[0].details.open = true;
+  $("layout-overview").textContent = !groups.length
+    ? "В этой папке пока нет загрузок ЛитРес."
+    : !entries.length
+      ? "Все книги уже разложены по этим правилам."
+      : "План переноса · " + plural(entries.length, "книга", "книги", "книг");
+  layoutSummary();
+}
+async function openLayout() {
+  assertIdle();
+  invalidateLayout();
+  excludedBooks.clear();
+  const id = localRootId;
+  const settings = (await background("getState"))?.settings;
+  assertIdle();
+  if (!settings || id !== localRootId)
+    throw Error("Не удалось получить настройки для выбранной папки.");
+  $("layout-folder").textContent =
+    "Папка «" +
+    root.name +
+    "». Перенесём выбранные книги вместе с обложками, сохраним закладки и историю. Настройки будущих загрузок останутся прежними.";
+  $("layout-mp3").value = settings.mp3Template || "";
+  $("layout-other").value = settings.filenameTemplate || "";
+  $("layout-style").value = settings.layout || "author-title";
+  if (!$("layout-style").value) $("layout-style").value = "title";
+  $("layout-masks").open = false;
+  showDialog("layout-dialog");
+  await previewLayout();
+}
+layoutDialog.addEventListener("close", invalidateLayout);
+$("layout-style").onchange = () => previewLayout().catch(displayError);
+for (const id of ["layout-mp3", "layout-other"])
+  $(id).oninput = invalidateLayout;
+$("layout-all").onchange = (event) => {
+  for (const { checkbox, group } of layoutReview.entries) {
+    if (checkbox.disabled) continue;
+    checkbox.checked = event.target.checked;
+    if (checkbox.checked) excludedBooks.delete(group.id);
+    else excludedBooks.add(group.id);
+  }
+  layoutSummary();
+};
+async function applyLayout() {
+  assertIdle();
+  const review = layoutReview;
+  if (!review || review.id !== localRootId) return;
+  const groups = review.entries
+    .filter(({ checkbox }) => checkbox.checked && !checkbox.disabled)
+    .map(({ group }) => group);
+  if (!groups.length) return;
+  const directory = await writableRoot();
+  await shell?.pauseForEdit(
+    review.id,
+    groups.flatMap((g) => g.items.map((i) => i.from)),
+  );
+  assertIdle();
+  if (
+    review !== layoutReview ||
+    review.id !== localRootId ||
+    directory !== root ||
+    !layoutDialog.open ||
+    review.entries.some(
+      ({ checkbox, group }) => checkbox.checked !== groups.includes(group),
+    )
+  )
+    return;
+  const op = setBusy("layout", "Проверяем исходные файлы");
+  layoutDialog.close();
+  const progress = ({ completed, total, path }) =>
+    updateProgress(
+      completed + " из " + total + " · " + path,
+      (100 * completed) / total,
+    );
+  let result;
+  try {
+    result = await applyLibraryLayout(review.id, directory, groups, {
+      signal: op.controller.signal,
+      onCheck: progress,
+      onProgress: (p) => {
+        $("operation-title").textContent = "Переносим книги";
+        progress(p);
+      },
+      onScan: (p) => {
+        $("operation-title").textContent = "Сохраняем связи и историю";
+        updateProgress(p.path);
+      },
+    });
+  } finally {
+    endBusy(op);
+  }
+  if (result.scan) {
+    selected.clear();
+    await scan({ completed: result.scan });
+  }
+  showResult(
+    op.controller.signal.aborted
+      ? "Перенос остановлен"
+      : result.errors.length
+        ? "Проверьте результат"
+        : "Книги разложены",
+    "Перемещено " +
+      filesCount(result.renamed.length) +
+      (result.operationId
+        ? ". Оригиналы в .dowlit-backups/" + result.operationId + "/originals."
+        : "."),
+    result.renamed.map(({ from, to }) => ({
+      path: to,
+      detail: "Раньше · " + from,
+    })),
+    result.errors,
+  );
+}
 async function openArchive(items) {
   assertIdle();
   const archives = items.filter(isZip);
@@ -1697,12 +2061,34 @@ async function applyBatch(plan, id, closeEditor) {
   );
 }
 const actions = {
-  "audio-batch": () =>
-    editAudio(selected.size ? selectedRows() : visible, {
+  "audio-batch": () => {
+    const items = selected.size ? selectedRows() : visible;
+    if (
+      view === "books" &&
+      items.length &&
+      items.every((r) => r.kind === "audio")
+    ) {
+      const picked = new Set(items.map((r) => r.id));
+      // A subset of one edition should open in the same order as its chapters.
+      const book = activeBooks?.find((b) => b.files.includes(items[0]));
+      if (book) {
+        const tracks = book.files.filter((row) => picked.has(row.id));
+        if (tracks.length === picked.size)
+          return editAudio(tracks, {
+            title:
+              tracks.length === book.files.length
+                ? book.title
+                : book.title + " · выбранные главы",
+            book: true,
+          });
+      }
+    }
+    return editAudio(items, {
       title: selected.size
         ? "Выбранные аудиофайлы"
         : "Все показанные аудиофайлы",
-    }),
+    });
+  },
   "choose-folder": chooseFolder,
   "select-folder": selectFolder,
   scan,
@@ -1767,6 +2153,9 @@ const actions = {
   },
   "apply-metadata": applyMetadata,
   "preview-renames": previewRename,
+  "organize-library": openLayout,
+  "layout-preview": previewLayout,
+  "layout-apply": applyLayout,
   "apply-renames": applyRename,
   "apply-extract": applyExtract,
   "stop-operation": () => {
@@ -1877,7 +2266,7 @@ for (const dialog of document.querySelectorAll("dialog")) {
     });
 }
 window.addEventListener("beforeunload", (event) => {
-  if (operation && operation.kind !== "scan") {
+  if (copyingToDevice || (operation && operation.kind !== "scan")) {
     event.preventDefault();
     event.returnValue = "";
   }
@@ -1918,7 +2307,10 @@ async function init() {
         );
         if (request) await editBook(request).catch(displayError);
       } else if (query.get("file")) {
-        $("local-search").value = query.get("file").split("/").at(-1);
+        const wanted = query.get("file");
+        $("local-search").value = wanted.split("/").at(-1);
+        const book = activeBooks?.find((b) => b.paths.includes(wanted));
+        if (book) expandedBooks.add(book.key);
         renderFiles();
       }
     } else if (requestedRoot) {
@@ -1936,7 +2328,7 @@ async function init() {
 }
 if (shell)
   window.dowlitFiles = Object.freeze({
-    writing: () => !!operation || folderChanging,
+    writing: () => !!operation || folderChanging || copyingToDevice,
     busy: () =>
       !!operation || folderChanging || !!document.querySelector("dialog[open]"),
     editBook,
@@ -1946,18 +2338,15 @@ if (shell)
       await refreshDirectories();
       const id = localRootId;
       if (!id || operation || folderChanging) return;
-      const [status, index, info] = await Promise.all([
+      const [status, index, info, editions] = await Promise.all([
         getCatalogStatus(id),
         db.get("meta", "local-index:" + id),
         infoForRows(id),
+        listEditions({ rootId: id }),
       ]);
       if (id !== localRootId || operation || folderChanging) return;
       showOptions(status.options, status.warning);
       if (!index?.files || document.querySelector("dialog[open]")) return;
-      // A card edit can change search results and rename masks without
-      // touching any file timestamps.
-      for (const row of rows) row.bookFields = info.get(row.localId)?.fields;
-      renderFiles();
       // The cabinet can rescan this same folder while the editor is hidden.
       const byPath = new Map(rows.map((row) => [row.path, row]));
       const visibleFiles = index.files.filter(
@@ -1974,7 +2363,12 @@ if (shell)
           );
         })
       )
-        await scan();
+        return scan();
+      // Card edits and custom playback order may change without a file write.
+      for (const row of rows) row.bookFields = info.get(row.localId)?.fields;
+      setPlayable(editions);
+      renderFiles();
+      await refreshOriginals();
     },
   });
 init().catch(displayError);

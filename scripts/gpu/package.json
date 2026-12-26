@@ -1,0 +1,13 @@
+{
+  "name": "dowlit-hall-gpu",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "three": "0.188.0",
+    "ultra-text": "1.7.0",
+    "esbuild": "0.25.12"
+  }
+}

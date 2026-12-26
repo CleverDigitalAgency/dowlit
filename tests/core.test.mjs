@@ -232,7 +232,7 @@ test("safe path segments resist traversal, reserved Windows names, controls and 
   );
 });
 
-test("paths separate books, formats and file IDs while placing metadata at book root", () => {
+test("paths separate disambiguated books, tracks and formats with metadata beside them", () => {
   const book = {
     id: "1",
     title: "Название",
@@ -240,21 +240,23 @@ test("paths separate books, formats and file IDs while placing metadata at book 
     series: [{ name: "Серия" }],
   };
   const a = { id: "7", key: "7:a:mp3", filename: "001.mp3", format: "mp3-128" };
+  const second = { ...a, id: "8", key: "8:a:mp3" };
+  book.files = [a, second];
   const paths = [
     buildFilePath(book, a),
-    buildFilePath({ ...book, id: "2" }, a),
+    buildFilePath({ ...book, id: "2", editionSuffix: "Другая озвучка" }, a),
     buildFilePath(book, { ...a, format: "mp3-64" }),
     buildFilePath(book, { ...a, id: "8", key: "8:a:mp3" }),
   ];
   assert.equal(new Set(paths).size, 4);
   assert.ok(
     buildFilePath(book, a, { layout: "author-title" }).includes(
-      "/Автор/Название [1]/",
+      "/Автор/Название/",
     ),
   );
   assert.ok(
     buildFilePath(book, { format: "metadata", filename: "book.json" }).endsWith(
-      "/Название [1]/book.json",
+      "/Название/book.json",
     ),
   );
   assert.ok(
@@ -291,13 +293,58 @@ test("selection never silently changes formats and always excludes fragments", (
   files.push({ id: "3", format: "mp3-zip", kind: "audio", fragment: true });
   assert.deepEqual(
     selectFiles({ files }).map((file) => file.format),
-    ["epub"],
+    ["epub", "mp3-128"],
   );
   assert.equal(
     selectFiles({ files }, { textFormats: ["pdf"], audioFormat: "m4b" }).length,
     0,
   );
   assert.equal(selectFiles({ files }, { allFormats: true }).length, 10);
+});
+
+test("audio preferences keep text filters, explicit ZIP, and archive-only books independent", () => {
+  const files = normalizeFiles([
+    {
+      file_type: "standard_quality_mp3",
+      files: [{ id: 1, filename: "01.mp3" }],
+    },
+    {
+      file_type: "standard_quality_mp3_64kbps",
+      files: [{ id: 2, filename: "01.mp3" }],
+    },
+    { file_type: "zip_with_mp3", files: [{ id: 3, filename: "all.zip" }] },
+    {
+      file_type: "mobile_version_mp4",
+      files: [{ id: 4, filename: "edition.m4b" }],
+    },
+    {
+      file_type: "text",
+      files: [
+        { id: 5, filename: "book.epub" },
+        { id: 6, filename: "book.pdf", extension: "pdf" },
+      ],
+    },
+  ]);
+  const formats = (options, list = files) =>
+    selectFiles({ files: list }, options).map((f) => f.format);
+  assert.deepEqual(formats({}), ["mp3-128", "m4b", "epub"]);
+  assert.deepEqual(formats({ audioFormats: ["best"], textFormats: ["pdf"] }), [
+    "mp3-128",
+    "m4b",
+    "pdf",
+  ]);
+  assert.deepEqual(formats({ audioFormat: "mp3-zip" }), ["mp3-zip", "epub"]);
+  assert.deepEqual(
+    formats({ audioFormat: "best", audioFormats: ["mp3-64", "mp3-zip"] }),
+    ["mp3-64", "mp3-zip", "epub"],
+  );
+  assert.deepEqual(
+    formats({ audioFormat: "best", textFormats: [] }, files.slice(2)),
+    ["mp3-zip", "m4b"],
+  );
+  assert.deepEqual(formats({ audioFormat: "best", audioFormats: [] }), [
+    "epub",
+  ]);
 });
 
 test("filters compose without mutating catalog and sort numeric metadata predictably", () => {
@@ -558,7 +605,7 @@ test("multiple audio formats and full backups include every full file without fr
     files[0],
     { destination: "folder", folder: "LitRes" },
   );
-  assert.ok(path.startsWith("Author/Book [10]/"));
+  assert.ok(path.startsWith("Author/Book/"));
   assert.ok(!path.startsWith("LitRes/"));
 });
 

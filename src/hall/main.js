@@ -4,6 +4,11 @@ import { indexBooks, attachSearch } from "./search.js";
 import { parseCatalog, preferredFormats } from "./catalog.js";
 import { attachDeck } from "./phonograph.js";
 import { createRoom } from "./room.js";
+import {
+  readRenderer,
+  rendererField,
+  watchRenderer,
+} from "./render-settings.js";
 import { library as demo, coverUrl, clearLocalCovers } from "./library.js";
 import { themes } from "./craft.js";
 import { createPlayer, scanFiles } from "./listen.js";
@@ -20,7 +25,6 @@ const body = document.body,
 const icons = {
   Artwork:
     '<rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5.3-5.3a1.6 1.6 0 0 0-2.3 0L3.6 19.5"/>',
-  Sun: '<circle cx="12" cy="12" r="4"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20m0-16-1.5 1.5m-13 13L4 20"/>',
   Less: '<path d="M5 12h14"/>',
   Aim: '<path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/><circle cx="12" cy="12" r="3.6"/>',
   Prev: '<path d="m15 5-7 7 7 7"/>',
@@ -272,7 +276,12 @@ $("#top").innerHTML =
   '<div class="suggestions" hidden><div class="search-head"><span role="status"></span><span class="search-tip">↑ ↓ &nbsp; Выбрать &nbsp; ↵ &nbsp; <span id="hit-action"></span></span></div>' +
   '<div id="results" role="listbox" aria-label="Результаты поиска"></div>' +
   '<p class="no-matches">Попробуйте другое название, автора, чтеца или серию.</p></div></div>' +
-  button("themes", "Sun", "Освещение", "<span></span>" + icon("ChevronDown")) +
+  button(
+    "themes",
+    "Settings",
+    "Настройки зала",
+    "<span>Настройки</span>" + icon("ChevronDown"),
+  ) +
   "<i></i>" +
   button("screen", "Maximize", "Во весь экран · F") +
   button("about", "Help", "Управление и подсказки", "", "question") +
@@ -285,7 +294,7 @@ function showTheme(next) {
   body.dataset.theme = next;
   const t = themes[next],
     sw = action("themes");
-  sw.querySelector("span").textContent = t.name;
+  sw.title = "Настройки зала · " + t.name;
   sw.style.setProperty("--wood", t.wood);
   sw.style.setProperty("--clay", t.clay);
   room?.switchTheme(next);
@@ -720,29 +729,32 @@ function row(act, g, title, sub = "", on = false) {
 }
 function interiors() {
   modal(
-    "Освещение зала",
-    Object.entries(themes)
-      .map(
-        ([id, t]) =>
-          '<button class="row finish" data-act="theme:' +
-          id +
-          '" aria-pressed="' +
-          (id === theme) +
-          '" style="--wood:' +
-          t.wood +
-          ";--clay:" +
-          t.clay +
-          '"><i class="swatch"></i><span><b>' +
-          t.name +
-          "</b><small>" +
-          t.sub +
-          "</small></span>" +
-          icon(theme === id ? "Check" : "ChevronRight") +
-          "</button>",
-      )
-      .join(""),
+    "Настройки зала",
+    rendererField() +
+      '<div class="lighting-title">Освещение</div>' +
+      Object.entries(themes)
+        .map(
+          ([id, t]) =>
+            '<button class="row finish" data-act="theme:' +
+            id +
+            '" aria-pressed="' +
+            (id === theme) +
+            '" style="--wood:' +
+            t.wood +
+            ";--clay:" +
+            t.clay +
+            '"><i class="swatch"></i><span><b>' +
+            t.name +
+            "</b><small>" +
+            t.sub +
+            "</small></span>" +
+            icon(theme === id ? "Check" : "ChevronRight") +
+            "</button>",
+        )
+        .join(""),
     "themes",
   );
+  showGraphicsStatus();
 }
 function resultMarkup(b) {
   const type = b.unknown
@@ -859,7 +871,7 @@ function about() {
       "</div>" +
       '<p class="note">Dowlit · экспериментальная версия. ' +
       (fallback
-        ? "Включён список книг. Для объёмной сцены нужен WebGL 2. "
+        ? "Включён список книг. Для 3D-зала нужен WebGPU или WebGL 2. "
         : "") +
       (scope === "litres"
         ? "Каталог Литрес содержит описания книг. Для чтения и прослушивания откройте свою папку с файлами. "
@@ -1414,6 +1426,44 @@ function initAudio() {
     update(player.state());
   }
 }
+let graphics = { pending: true };
+function showGraphicsStatus() {
+  const status = $("#hall-graphics");
+  if (!status) return;
+  const { active, reason, pending } = graphics;
+  const current = {
+    webgpu: "Сейчас используется WebGPU + Ultra Text.",
+    webgl: "Сейчас используется WebGL.",
+    list: "Открыт список книг.",
+  };
+  status.textContent = pending
+    ? "Подготавливаем графику…"
+    : [current[active], reason].filter(Boolean).join(" ");
+}
+function updateGraphics(state) {
+  graphics = state;
+  showGraphicsStatus();
+  if (state.pending) return;
+  body.dataset.renderer = state.active;
+  const list = state.active === "list";
+  if (fallback === list) return;
+  fallback = list;
+  finder.close();
+  body.classList.toggle("fallback", list);
+  if (body.dataset.ready) body.dataset.ready = list ? "list" : "yes";
+  if (list) {
+    body.classList.remove("cinema");
+    tools.innerHTML = "";
+    hint.hidden = true;
+    showCatalog();
+    notice("3D-зал недоступен. Открыт список книг.");
+  } else {
+    catalog.hidden = true;
+    navigation(view, false);
+    room?.wake();
+  }
+}
+watchRenderer((mode) => room?.setRenderer(mode));
 async function start() {
   if (folderName) $("#folder-name").textContent = folderName;
   regroup(true);
@@ -1421,7 +1471,10 @@ async function start() {
   navigation(library.audio.length ? "audio" : "text");
   try {
     const canvas = $("#stage");
+    const renderer = readRenderer();
     room = await createRoom(canvas, {
+      renderer,
+      graphics: updateGraphics,
       units: () => plan.units,
       illustrated: () => illustrated,
       marker: $("#found-book"),
@@ -1437,32 +1490,16 @@ async function start() {
       volumePanel: volume,
       folder: chooseFolder,
     });
-    canvas.addEventListener("webglcontextlost", () => {
-      finder.close();
-      fallback = true;
-      body.classList.add("fallback");
-      tools.innerHTML = "";
-      showCatalog();
-      notice("Переключились на список книг");
-    });
-    canvas.addEventListener("webglcontextrestored", () => {
-      finder.close();
-      fallback = false;
-      body.classList.remove("fallback");
-      catalog.hidden = true;
-      navigation(view);
-      room.wake();
-    });
+    if (renderer !== readRenderer()) room.setRenderer(readRenderer());
     if (location.hash === "#qa") window.testRoom = room;
     if (view === "home") room.changeView(view);
     room.switchTheme(theme);
   } catch (e) {
     console.warn("Режим списка", e.name);
-    fallback = true;
-    body.classList.add("fallback");
-    tools.innerHTML = "";
-    showCatalog();
-    notice("WebGL 2 недоступен. Открыт список книг.");
+    updateGraphics({
+      active: "list",
+      reason: "Не удалось запустить 3D-зал. Попробуйте перезагрузить страницу.",
+    });
   }
   $("#loading").hidden = true;
   body.dataset.ready = fallback ? "list" : "yes";

@@ -1,4 +1,10 @@
-import { bestCover, isCoverJob } from "./cover-source.js";
+import {
+  cachedCover,
+  selectAudioSource,
+  stageAudioTrack,
+  finishAudio,
+} from "./audio-delivery.js";
+import { isCoverJob } from "./cover-source.js";
 import {
   validateRelativePath,
   resolveFile,
@@ -189,7 +195,7 @@ async function receiptMatches(root, receipt, signal) {
   try {
     const file = await (await resolveFile(root, receipt.path)).getFile();
     return (
-      file.size === receipt.totalBytes &&
+      file.size === (receipt.outputBytes || receipt.totalBytes) &&
       (await crcFile(file, signal)) === receipt.crc
     );
   } catch (error) {
@@ -200,7 +206,8 @@ async function receiptMatches(root, receipt, signal) {
 function result(receipt, resumedBytes = 0) {
   return {
     path: receipt.path,
-    size: receipt.totalBytes,
+    size: receipt.outputBytes || receipt.totalBytes,
+    ...receipt.details,
     mime: receipt.mime || "",
     resumedBytes,
     receiptKey: receipt.key,
@@ -223,8 +230,11 @@ export async function inspectFolderDownload(job, root) {
     (await receiptMatches(root, receipt));
   const part = await partFile(dir);
   return {
-    bytesCommitted: complete ? receipt.totalBytes : part?.size || 0,
-    totalBytes: receipt.totalBytes || 0,
+    bytesCommitted: complete
+      ? receipt.outputBytes || receipt.totalBytes
+      : part?.size || 0,
+    totalBytes: (complete && receipt.outputBytes) || receipt.totalBytes || 0,
+    ...(complete ? receipt.details : {}),
     state: complete ? "complete" : "pending",
     path: receipt.path || path,
     complete,
@@ -261,7 +271,15 @@ async function uniquePath(root, desired) {
   }
   throw failure("CONFLICT", "Не удалось выбрать свободное имя файла");
 }
-async function commit(root, dir, receipt, desired, signal, resumedBytes) {
+async function commit(
+  root,
+  dir,
+  receipt,
+  desired,
+  signal,
+  resumedBytes,
+  prepared,
+) {
   return withLibraryLock(root, async () => {
     stop(signal);
     if (
@@ -276,13 +294,16 @@ async function commit(root, dir, receipt, desired, signal, resumedBytes) {
     const part = await partFile(dir);
     if (!part || part.size !== receipt.totalBytes || !part.size)
       throw failure("SIZE", "Временный файл неполон; повторите загрузку");
-    receipt.crc = await crcFile(part, signal);
+    const output = prepared?.blob || part;
+    receipt.crc = await crcFile(output, signal);
+    receipt.outputBytes = output.size;
+    receipt.details = prepared?.details;
     // Never trust a matching filename. Only a durable receipt plus full CRC and
     // size may recover a file committed before the worker was stopped.
     receipt.path = await uniquePath(root, desired);
     receipt.state = "committing";
     await saveReceipt(dir, receipt);
-    await writeFileSafely(root, receipt.path, part, {
+    await writeFileSafely(root, receipt.path, output, {
       backup: false,
       overwrite: false,
       signal,
@@ -355,6 +376,8 @@ export async function startFolderDownload(
     onProgress = () => {},
     fetchImpl = globalThis.fetch,
     checkpointBytes = MAX_CHECKPOINT,
+    temporary = false,
+    database,
     connectTimeoutMs = 60000,
     stallTimeoutMs = 30000,
   } = {},
@@ -399,14 +422,83 @@ export async function startFolderDownload(
       };
       await saveReceipt(dir, receipt);
     }
+    // Archive probes never create a public ZIP or a catalogue/queue row.
+    // Reuse durable checkpoints but publish only the selected track.
+    const finish = async (resumedBytes) => {
+      stop(signal);
+      const raw = await partFile(dir);
+      if (!raw || raw.size !== receipt.totalBytes || !raw.size)
+        throw failure("SIZE", "Временный файл неполон");
+      if (temporary) return raw;
+      let prepared;
+      if (job.audio) {
+        onProgress({
+          bytesReceived: raw.size,
+          totalBytes: raw.size,
+          stage: "Проверяем теги",
+        });
+        prepared = await finishAudio(job, raw, {
+          signal,
+          fetchImpl,
+          source: receipt.audioSource,
+        });
+      }
+      return commit(
+        root,
+        dir,
+        receipt,
+        prepared?.path || info.path,
+        signal,
+        resumedBytes,
+        prepared,
+      );
+    };
+    if (receipt.state === "ready" || receipt.state === "committing")
+      return finish(part?.size || 0);
+    if (job.audioCheck) {
+      const decision = await selectAudioSource(
+        job,
+        {
+          stage: (archive, signal, onProgress) =>
+            startFolderDownload(archive, root, {
+              signal,
+              headers,
+              fetchImpl,
+              onProgress,
+              temporary: true,
+              checkpointBytes,
+              connectTimeoutMs,
+              stallTimeoutMs,
+            }),
+          discard: (archive) => discardFolderDownload(archive, root),
+        },
+        { signal, database, onProgress },
+      );
+      stop(signal);
+      const { archive, ...details } = decision;
+      receipt.audioSource = details;
+      if (decision.track) {
+        const handle = await dir.getFileHandle("part.bin", { create: true });
+        const size = await stageAudioTrack(decision, handle, {
+          signal,
+          onProgress,
+        });
+        Object.assign(receipt, {
+          bytesCommitted: size,
+          totalBytes: size,
+          mime: "audio/mpeg",
+          state: "ready",
+        });
+        await saveReceipt(dir, receipt);
+        return finish(0);
+      }
+    }
     let offset = part?.size || 0;
     if (
       (receipt.totalBytes && offset > receipt.totalBytes) ||
       (info.expectedSize && offset > info.expectedSize)
     )
       throw failure("SIZE", "Временный файл больше ожидаемого размера");
-    if (receipt.state === "ready" || receipt.state === "committing")
-      return commit(root, dir, receipt, info.path, signal, offset);
     // Without an entity validator, do not combine bytes from two requests.
     if (
       offset &&
@@ -466,10 +558,10 @@ export async function startFolderDownload(
         if (cover) {
           // Resolve before creating the part file. A fallback can change both
           // the representation and its length, so never resume across sources.
-          const { blob } = await bestCover(job.bookId, job.url, {
-            fetchImpl,
-            signal: controller.signal,
-          });
+          const blob = await abortable(
+            cachedCover(job.bookId, job.url, fetchImpl),
+            controller.signal,
+          );
           response = new Response(blob, {
             headers: {
               "Content-Type": blob.type,
@@ -549,14 +641,7 @@ export async function startFolderDownload(
           receipt.bytesCommitted = total;
           receipt.totalBytes = total;
           await saveReceipt(dir, receipt);
-          const completed = await commit(
-            root,
-            dir,
-            receipt,
-            info.path,
-            signal,
-            resumedBytes,
-          );
+          const completed = await finish(resumedBytes);
           progress(total, "complete");
           return completed;
         }
@@ -729,14 +814,7 @@ export async function startFolderDownload(
       receipt.totalBytes = received;
       receipt.state = "ready";
       await saveReceipt(dir, receipt);
-      const completed = await commit(
-        root,
-        dir,
-        receipt,
-        info.path,
-        signal,
-        resumedBytes,
-      );
+      const completed = await finish(resumedBytes);
       progress(received, "complete");
       return completed;
     } catch (error) {

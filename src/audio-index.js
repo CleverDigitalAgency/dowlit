@@ -39,11 +39,14 @@ const labels = new Map([
   ["mp3-64", "MP3 · 64 кбит/с"],
   ["mp3-128", "MP3 · 128 кбит/с"],
   ["mp3-zip", "MP3 · из ZIP"],
+  ["mp3-vbr", "MP3 · переменный битрейт"],
 ]);
 const chapterName = (name) =>
   /^(?:(?:глава|часть|chapter|track|part)[ _.-]*)?\d+/i.test(name);
 const isFormat = (name) =>
-  labels.has(name) || ["mp3", "m4b", "m4a"].includes(name);
+  labels.has(name) ||
+  /^mp3-\d{2,4}$/.test(name) ||
+  ["mp3", "m4b", "m4a"].includes(name);
 function groupOf(file) {
   const dir = dirname(file.path);
   // Merge CD/Disc subfolders but keep intentionally separate editions apart.
@@ -163,9 +166,9 @@ function inferFormat(path, extension) {
   if (extension !== "mp3") return extension;
   const folder = path
     .split("/")
-    .find((component) => labels.has(component.toLowerCase()));
+    .findLast((component) => /^mp3-(\d{2,4}|vbr|zip)$/i.test(component));
   if (folder) return folder.toLowerCase();
-  const match = /(?:mp3[ _.-]*(64|128)\b|\b(64|128)\s*(?:kbps|кбит))/i.exec(
+  const match = /(?:mp3[ _.-]*(\d{2,4})\b|\b(\d{2,4})\s*(?:kbps|кбит))/i.exec(
     path,
   );
   return match ? "mp3-" + (match[1] || match[2]) : extension;
@@ -281,7 +284,11 @@ function editionsOf(files, rootName, links, rows) {
       embeddedCover: files.find((f) => f.hasCover)?.path || "",
       version: [
         ...new Set(
-          files.map((f) => labels.get(f.format) || f.format.toUpperCase()),
+          files.map(
+            (f) =>
+              labels.get(f.format) ||
+              f.format.toUpperCase().replace(/^MP3-(\d+)$/, "MP3 · $1 кбит/с"),
+          ),
         ),
       ].join(" · "),
       coverPath: coverFor(head, covers),
@@ -387,7 +394,10 @@ export async function buildIndex(
         download?.fileKey || (old?.size === row.size ? old.fileKey : ""),
       ),
       format: text(
-        download?.format || old?.format || inferFormat(path, row.extension),
+        download?.outputFormat ||
+          download?.format ||
+          old?.format ||
+          inferFormat(path, row.extension),
       ),
     };
     if (file.kind === "audio") {

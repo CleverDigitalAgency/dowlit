@@ -51,7 +51,7 @@ try {
       const clipped = await p.evaluate(() =>
         [
           ...document.querySelectorAll(
-            "html, .nav, .actions, .btn, .copy-row, h1, h2, h3, .guide-body, .tour-nav",
+            "html, .nav, .actions, .btn, .copy-row, h1, h2, h3, .guide-body, .tour-nav, .hall-links, .highlights, .hall-intro",
           ),
         ]
           .filter((e) => e.scrollWidth > e.clientWidth + 1)
@@ -80,6 +80,23 @@ try {
       if ([1440, 390].includes(width)) await photo(width);
     }
     if (filename !== "index.html") continue;
+    const update = p.locator("#hall");
+    assert.ok((await update.innerText()).includes(version));
+    assert.equal(await update.locator(".highlights h3").count(), 3);
+    const preview = update.locator(".hall-preview img");
+    await preview.scrollIntoViewIfNeeded();
+    await preview.evaluate((n) => n.decode());
+    assert.equal(
+      await preview.getAttribute("src"),
+      await update.locator(".hall-preview").getAttribute("href"),
+    );
+    for (const width of [1440, 390]) {
+      await p.setViewportSize({ width, height: 850 });
+      if (process.env.DOWLIT_QA)
+        await update.screenshot({
+          path: join(process.env.DOWLIT_QA, "web-updates-" + width + ".png"),
+        });
+    }
     await p.setViewportSize({ width: 1300, height: 850 });
     await p.locator(".interior img").evaluate((n) => n.decode());
     assert.ok(

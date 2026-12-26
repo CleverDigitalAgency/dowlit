@@ -26,6 +26,7 @@ const assets = {
   "reading-room-small.webp": "site/reading-room-small.webp",
   "tour-cabinet.webp": "site/tour-cabinet.webp",
   "tour-download.png": "site/tour-download.png",
+  "hall-books.webp": "site/hall-books.webp",
   "hall.webp": "site/hall.webp",
   "cabinet.png": "site/cabinet.png",
   "tour-reader.png": "site/tour-reader.png",

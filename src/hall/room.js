@@ -19,13 +19,13 @@ const stopEvents = () =>
   document.body.classList.contains("fallback");
 
 export async function createRoom(canvas, cb) {
-  const gl = new T.WebGLRenderer({
-    canvas,
-    alpha: false,
-    antialias: true,
-    powerPreference: "high-performance",
-  });
-  gl.setClearColor(0xa89270);
+  let gl,
+    gpu,
+    renderer,
+    observer,
+    loading = false,
+    webglReason = "",
+    revision = 0;
   const world = new T.Scene(),
     camera = new T.PerspectiveCamera(61, 1, 0.038, 23);
   camera.rotation.order = "YXZ";
@@ -47,8 +47,8 @@ export async function createRoom(canvas, cb) {
     uid = 0,
     theme = cb.theme;
   let tan = naturalTan,
-    w = 0,
-    h = 0,
+    w = 1,
+    h = 1,
     form = 0,
     hot = null,
     drag = null,
@@ -75,6 +75,109 @@ export async function createRoom(canvas, cb) {
       needFull = true;
       wave();
     }
+  }
+  function engine() {
+    return gpu ? "webgpu" : renderer ? "webgl" : "list";
+  }
+  // The input canvas is permanent. Both renderers share the same scene,
+  // motion state and selection, even when a device is lost mid-gesture.
+  function activate(reason) {
+    observer?.disconnect();
+    observer = null;
+    renderer = gpu?.renderer ?? gl;
+    if (!gpu && gl?.getContext().isContextLost()) {
+      renderer = null;
+      reason = "Потеряна связь с WebGL.";
+    }
+    previousHud = "";
+    cb.graphics?.({ active: engine(), reason, pending: false });
+    if (!renderer) return;
+    camera.coordinateSystem = gpu
+      ? T.WebGPUCoordinateSystem
+      : T.WebGLCoordinateSystem;
+    camera.updateProjectionMatrix();
+    observer = watchDisplay(canvas, renderer, resize);
+    last = 0;
+    wake();
+  }
+  function useGL(reason = "") {
+    ++revision;
+    loading = false;
+    const old = gpu;
+    gpu = null;
+    old?.dispose();
+    press.invalidate();
+    if (!gl) {
+      try {
+        gl = new T.WebGLRenderer({
+          canvas,
+          alpha: false,
+          antialias: true,
+          powerPreference: "high-performance",
+        });
+        gl.setClearColor(0xa89270);
+        // Three restores its resources first. The context may have been
+        // reclaimed while this canvas was hidden behind the WebGPU view.
+        const restore = () => {
+          if (!gpu) {
+            press.invalidate();
+            activate(webglReason);
+          }
+        };
+        canvas.addEventListener("webglcontextlost", restore);
+        canvas.addEventListener("webglcontextrestored", restore);
+      } catch {
+        gl = null;
+        reason = [reason, "WebGL 2 недоступен."].filter(Boolean).join(" ");
+      }
+    }
+    webglReason = reason;
+    activate(reason);
+  }
+  async function setRenderer(mode = "auto") {
+    if (mode === "webgl") return useGL();
+    if (gpu || loading) return;
+    if (!navigator.gpu) return useGL("WebGPU недоступен в этом браузере.");
+    const ticket = ++revision;
+    loading = true;
+    cb.graphics?.({ active: engine(), pending: true });
+    const fail = (reason) => {
+      if (ticket === revision) useGL(reason);
+    };
+    // A slow or superseded request must never replace a later selection.
+    const request = import("./gpu.js")
+      .then(({ createGPU }) => {
+        if (ticket !== revision) return;
+        return createGPU({
+          stage: canvas,
+          maps,
+          shader,
+          world,
+          visible,
+          wake,
+          fail,
+        });
+      })
+      .then((result) => {
+        if (ticket !== revision) {
+          result?.dispose();
+          return;
+        }
+        gpu = result;
+        loading = false;
+        press.release();
+        activate("");
+      })
+      .catch(() => fail("Не удалось запустить WebGPU."));
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        fail("WebGPU слишком долго запускается.");
+        resolve();
+      }, 10000);
+    });
+    await Promise.race([request, timeout]);
+    clearTimeout(timer);
   }
   function setMood(name) {
     if (!themes[name]) return;
@@ -103,11 +206,13 @@ export async function createRoom(canvas, cb) {
         hot = books.items.find((item) => item.b === hot.b);
         shader.hot.value = hot?.key ?? -1;
       }
+      gpu?.detach(old);
       old.dispose();
       press.invalidate();
       wake();
     }
     entry.books = books;
+    gpu?.changed();
   }
   function getArt(i, entry) {
     if (
@@ -169,6 +274,7 @@ export async function createRoom(canvas, cb) {
     const entry = visible.get(i);
     if (!entry) return;
     entry.furniture.removeFromParent();
+    gpu?.detach(entry.books);
     entry.books.dispose();
     if (entry.images) disposeArt(entry.images);
     visible.delete(i);
@@ -391,7 +497,7 @@ export async function createRoom(canvas, cb) {
       return;
     const { x, y, z, w: width, h: height } = hold;
     const left = framedIndex * W + x - width / 2;
-    const front = z + jacket.ink + (hot === hold ? jacket.lift : 0);
+    const front = z + jacket.ink + (!gpu && hot === hold ? jacket.lift : 0);
     vec.set(left, y + height, front).project(camera);
     const snap = (v) => Math.round(v * devicePixelRatio) / devicePixelRatio;
     const sx = snap(((vec.x + 1) * w) / 2);
@@ -528,9 +634,10 @@ export async function createRoom(canvas, cb) {
     );
     const width = Math.round(nativeWidth * factor),
       height = Math.round(nativeHeight * factor);
+    const canvas = renderer.domElement;
     if (canvas.width !== width || canvas.height !== height)
-      gl.setSize(width, height, false);
-    quality = gl.getContext().drawingBufferWidth / w;
+      renderer.setSize(width, height, false);
+    quality = (gpu ? canvas.width : gl.getContext().drawingBufferWidth) / w;
   }
   function keyMotion(dt) {
     if (!keys.size) return;
@@ -553,7 +660,7 @@ export async function createRoom(canvas, cb) {
   }
   function draw(now) {
     frame = 0;
-    if (document.hidden || !w || !h) return;
+    if (!renderer || document.hidden || !nativeWidth || !nativeHeight) return;
     const dt =
       now - last > 135 ? 1 / 60 : clamp((now - last) / 1000, 0.001, 0.063);
     last = now;
@@ -579,7 +686,7 @@ export async function createRoom(canvas, cb) {
       moving = 0;
     }
     // Run the motor only while the turntable is on screen. Idle rooms
-    // and offscreen playback don't pay for a continuous WebGL render loop.
+    // and offscreen playback don't pay for a continuous render loop.
     const deck = visible.get(deckIndex);
     const state = deck && cb.state();
     if (deck && state) {
@@ -605,9 +712,24 @@ export async function createRoom(canvas, cb) {
       needFull = false;
       populate();
       setCamera(current);
-      viewport();
-      press.update(gl.getContext(), camera, current, visible, hot, active);
-      gl.render(world, camera);
+      if (gpu) {
+        try {
+          viewport();
+          gpu.render(camera, center(current));
+          // Free the retired multisampled buffer and stale draw references.
+          if (gl && canvas.width !== 1 && !gl.getContext().isContextLost()) {
+            gl.setSize(1, 1, false);
+            gl.renderLists.dispose();
+          }
+        } catch {
+          useGL("Не удалось отрисовать зал в WebGPU.");
+          return;
+        }
+      } else {
+        viewport();
+        press.update(gl.getContext(), camera, current, visible, hot, active);
+        gl.render(world, camera);
+      }
       if (hold && updateFrame) placeMarker();
       const i = center(current);
       const shelf = hold && framedIndex === i ? hold.shelf + 1 : 0;
@@ -726,11 +848,12 @@ export async function createRoom(canvas, cb) {
     last = 0;
     wake();
   });
-  watchDisplay(canvas, gl, resize);
+  await setRenderer(cb.renderer);
   setMood(theme);
   build();
   setCamera(current);
   return {
+    setRenderer,
     wake,
     sections: () =>
       units.map((u) => ({ kind: u.kind, name: u.name, count: u.items.length })),
@@ -746,8 +869,11 @@ export async function createRoom(canvas, cb) {
     get stats() {
       return {
         motor: visible.get(deckIndex)?.disc.rotation.y,
-        ...gl.info.render,
-        ...gl.info.memory,
+        ...renderer?.info.render,
+        ...renderer?.info.memory,
+        renderer: engine(),
+        pending: loading || !!gpu?.pending,
+        glyphs: gpu?.glyphs || 0,
         pose: { ...current },
         units: units.length,
         scale,

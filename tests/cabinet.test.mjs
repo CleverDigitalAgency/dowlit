@@ -151,7 +151,7 @@ test("copy keeps tracks in playback order in one safe folder and leaves the sour
   const result = await copyBook(album, album.paths, root, target, (n, total) =>
     progress.push([n, total]),
   );
-  assert.deepEqual(result, [folder + "01 — 01.mp3", folder + "02 — 01.mp3"]);
+  assert.deepEqual(result, [folder + "001.mp3", folder + "002.mp3"]);
   assert.deepEqual(await paths(target), result);
   assert.deepEqual(await paths(root), [...album.paths].sort());
   for (const [i, path] of album.paths.entries()) {
@@ -264,7 +264,7 @@ test("cancelling before a copy or between tracks leaves only completed tracks on
     ),
     { name: "AbortError" },
   );
-  const first = folder + "01 — 01.mp3";
+  const first = folder + "001.mp3";
   assert.deepEqual(await paths(target), [first]);
   assert.equal(await read(target, first), album.paths[0]);
   assert.deepEqual(await paths(root), [...album.paths].sort());
@@ -316,4 +316,15 @@ test("cabinet and file filters share literal NFKC matching across narrator, trac
   };
   assert.deepEqual(matchingBooks([book], "семен июль лес приключе"), [book]);
   assert.deepEqual(matchingBooks([book], "ИВАН", "text"), []);
+});
+
+test("device export does not duplicate existing prefixes and uses one width for 1000 tracks", () => {
+  const paths = Array.from(
+    { length: 1000 },
+    (_, i) => "Album/" + String(i + 1).padStart(3, "0") + " — Глава.mp3",
+  );
+  const result = copyPaths({ ...album, paths }, paths);
+  assert.equal(result[0], folder + "0001 — Глава.mp3");
+  assert.equal(result.at(-1), folder + "1000 — Глава.mp3");
+  assert.deepEqual([...result].sort(), result);
 });

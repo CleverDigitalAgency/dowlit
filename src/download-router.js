@@ -2,6 +2,27 @@
 // Authentication is resolved at start/resume and is never written to the database.
 import { resolveFile } from "./local-files.js";
 const isFolder = (id) => typeof id === "string" && id.startsWith("folder:");
+function audioResult(value) {
+  if (!value.audioSource) return undefined;
+  const {
+    audioSource,
+    audioNote,
+    chapter,
+    outputFormat,
+    bitrate,
+    tagWarning,
+    tagsChanged,
+  } = value;
+  return {
+    audioSource,
+    audioNote,
+    chapter,
+    outputFormat,
+    bitrate,
+    tagWarning,
+    tagsChanged,
+  };
+}
 export class DownloadRouter {
   constructor({
     database,
@@ -11,6 +32,8 @@ export class DownloadRouter {
     start,
     inspect,
     discard,
+    release,
+    finishBook,
     onChanged = () => {},
   }) {
     Object.assign(this, {
@@ -21,6 +44,8 @@ export class DownloadRouter {
       start,
       inspect,
       discard,
+      release,
+      finishBook,
       onChanged,
     });
     this.active = new Map();
@@ -40,6 +65,8 @@ export class DownloadRouter {
       totalBytes: record.totalBytes || record.job.size || 0,
       fileSize: record.state === "complete" ? record.bytesReceived : -1,
       mime: record.mime || "",
+      stage: record.stage,
+      ...record.audioResult,
       error: record.error,
       endTime: record.endTime,
       exists: record.exists,
@@ -92,6 +119,7 @@ export class DownloadRouter {
           signal: operation.controller.signal,
           onProgress: (progress) => {
             if (operation.stopping) return;
+            record.stage = progress.stage || "";
             record.bytesReceived = progress.bytesReceived || 0;
             record.totalBytes = progress.totalBytes || record.totalBytes;
             if (Date.now() - operation.lastSave > 500) {
@@ -109,6 +137,8 @@ export class DownloadRouter {
           bytesReceived: result.size,
           totalBytes: result.size,
           path: result.path,
+          stage: "",
+          audioResult: audioResult(result),
           mime: result.mime || "",
           exists: true,
           error: null,
@@ -153,6 +183,8 @@ export class DownloadRouter {
           Object.assign(record, {
             state: "complete",
             path: saved.path,
+            stage: "",
+            audioResult: audioResult(saved),
             bytesReceived: saved.size ?? saved.bytesCommitted,
             totalBytes: saved.size ?? saved.totalBytes,
             mime: saved.mime || "",
