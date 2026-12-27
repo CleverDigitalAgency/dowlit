@@ -108,18 +108,21 @@ function bindings(t, root) {
   };
   for (const [method, fn] of Object.entries(override))
     t.mock.method(db, method, fn);
-  const old = Object.getOwnPropertyDescriptor(navigator, "locks");
-  Object.defineProperty(navigator, "locks", {
+  // Node 20 has no global navigator. Restore the original descriptor on newer runtimes.
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: {
-      request(...args) {
-        return args.at(-1)();
+      locks: {
+        request(...args) {
+          return args.at(-1)();
+        },
       },
     },
   });
   t.after(() => {
-    if (old) Object.defineProperty(navigator, "locks", old);
-    else delete navigator.locks;
+    if (old) Object.defineProperty(globalThis, "navigator", old);
+    else delete globalThis.navigator;
   });
   return meta;
 }
