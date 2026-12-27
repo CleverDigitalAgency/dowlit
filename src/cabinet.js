@@ -1,3 +1,5 @@
+import { watchProfiles, profileStatus } from "./portable-client.js";
+import { catalogOptions } from "./audio-catalog.js";
 import { watchFolder } from "./folder-watch.js";
 import { captureDrop, openImport } from "./cabinet-import.js";
 import { issuesFor } from "./book-info.js";
@@ -5,6 +7,7 @@ import { editInfo } from "./cabinet-info.js";
 import { db } from "./db.js";
 import {
   getLibraryDirectoryById,
+  resolveFile,
   getLibraryRootId,
   listLibraryDirectories,
   chooseLibraryDirectory,
@@ -12,6 +15,7 @@ import {
 } from "./local-files.js";
 import { storedPath } from "./folder-address.js";
 import { loadCabinet, coverFor } from "./cabinet-catalog.js";
+import { groupShelfBooks, shelfFormat } from "./shelf-books.js";
 import { copyBook } from "./cabinet-copy.js";
 import { icon } from "./cabinet-icons.js";
 import { coverArt, deckArt } from "./cabinet-art.js";
@@ -84,11 +88,22 @@ const cloth = [
   "#713833",
 ];
 const modes = { study: "Кабинет", pair: "Два шкафа", music: "Фонотека" };
+const viewKey = "dowlit-library-view";
+const preferredView = () =>
+  localStorage.getItem(viewKey) === "cabinet" ? "cabinet" : "hall";
+const isShelf = () => section === "cabinet" || section === "hall";
+const hallFrame = $("#hall");
+let homeView = preferredView(),
+  starting = true,
+  hallSnapshot,
+  hallRevision = 0,
+  hallStamp = "",
+  mountedStamp = "";
 let layout = Object.hasOwn(modes, localStorage.getItem("cabinet-view"))
     ? localStorage.getItem("cabinet-view")
     : "study",
   zoom = "",
-  section = "cabinet";
+  section = homeView;
 let roots = [],
   rootId = "",
   mainRoot = "",
@@ -145,6 +160,8 @@ function notice(message) {
 function failure(error) {
   if (error?.name === "AbortError") return;
   if (error?.code === "PLAYER_BUSY") engine?.focusOwner();
+  if (section === "player" && error?.message && error.message === sound.error)
+    return;
   const message = error?.message || String(error);
   if (!dialog.open) {
     notice(message);
@@ -528,6 +545,59 @@ function folderName(folder) {
     ? folder.name + " · " + (same.indexOf(folder) + 1)
     : folder.name;
 }
+function hallMessage(title, actions = "") {
+  hallFrame.hidden = true;
+  const msg = $("#hall-message");
+  msg.innerHTML =
+    "<h2>" +
+    esc(title) +
+    "</h2>" +
+    (actions ? '<div class="actionRow">' + actions + "</div>" : "");
+  msg.hidden = section !== "hall";
+}
+function resetHall() {
+  hallFrame.contentWindow.dowlitHall?.pause();
+  hallFrame.removeAttribute("src");
+  hallSnapshot = null;
+  hallStamp = mountedStamp = "";
+}
+function renderHall() {
+  const msg = $("#hall-message");
+  if (scanToken || starting) {
+    if (!mountedStamp) hallMessage(status || "Открываем библиотеку…");
+    return;
+  }
+  if (rootId && !books.length) {
+    if (mountedStamp) resetHall();
+    const action = access
+      ? labeled("grant", "FolderOpen", "Разрешить доступ", "mainact")
+      : status
+        ? labeled("refresh", "RefreshCw", "Попробовать снова", "mainact")
+        : labeled("import", "Plus", "Добавить книги", "mainact") +
+          labeled("library", "CloudDownload", "Открыть ЛитРес");
+    hallMessage(
+      status || "В этой папке пока нет книг",
+      action + labeled("roots", "Folder", "Сменить папку"),
+    );
+    return;
+  }
+  const stamp = rootId ? hallStamp : "demo";
+  if (stamp !== mountedStamp) {
+    hallFrame.contentWindow.dowlitHall?.pause();
+    mountedStamp = stamp;
+    msg.hidden = true;
+    hallFrame.src =
+      "hall/index.html?embedded=" + ++hallRevision + (rootId ? "#cabinet" : "");
+  }
+  hallFrame.hidden = !msg.hidden;
+}
+function hallBook(id) {
+  const [folder, key] = JSON.parse(id);
+  if (!rootId || folder !== rootId || !key) return;
+  return books.find((b) =>
+    b.editions.some((e) => e.id === key || e.localIds.includes(key)),
+  );
+}
 function render() {
   room.dataset.layout = zoom ? "zoom" : layout;
   room.dataset.view = zoom;
@@ -539,6 +609,7 @@ function render() {
     : "Папки на компьютере";
   $(".tools [data-do=refresh]").disabled = !!scanToken;
   $(".tools [data-do=import]").disabled = !!scanToken || importing;
+  if (section === "hall") renderHall();
   if (section === "cabinet") {
     fillCase("text");
     fillCase("audio");
@@ -551,6 +622,7 @@ function switchLayout(mode, which = "") {
   const from = node?.getBoundingClientRect();
   layout = mode;
   localStorage.setItem("cabinet-view", mode);
+  window.dispatchEvent(new Event("dowlit-ui-change"));
   zoom = which;
   render();
   if (
@@ -581,9 +653,11 @@ function featured() {
   if (sound.id) {
     const match = books.find(
       (b) =>
-        b.kind === "audio" && b.id === sound.id && b.rootId === sound.rootId,
+        b.kind === "audio" &&
+        b.editions.some((e) => e.id === sound.id) &&
+        b.rootId === sound.rootId,
     );
-    if (match) return match;
+    if (match) return currentEdition(match);
     if (sound.playing || sound.rootId === rootId)
       return {
         title: sound.title,
@@ -596,7 +670,19 @@ function featured() {
         external: true,
       };
   }
-  return books.find((b) => b.kind === "audio");
+  return books.find((b) => b.kind === "audio" && b.lastPlayed);
+}
+function currentEdition(b) {
+  if (
+    !b ||
+    b.kind !== "audio" ||
+    sound.rootId !== b.rootId ||
+    !sound.loaded ||
+    b.id === sound.id
+  )
+    return b;
+  const current = b.editions?.find((e) => e.id === sound.id);
+  return current ? { ...b, ...current, index: b.index } : b;
 }
 function selectedAudio(b) {
   return (
@@ -608,9 +694,11 @@ function selectedAudio(b) {
 }
 function paintPlayer() {
   const b = featured(),
+    available = !b && !access && books.some((item) => item.kind === "audio"),
     loaded = selectedAudio(b),
     playing = loaded && sound.playing;
   const displayKey = JSON.stringify([
+    available,
     b && keyOf(b),
     b?.title,
     b?.external,
@@ -642,9 +730,21 @@ function paintPlayer() {
     $(".art").innerHTML =
       art +
       button(
-        b ? "play" : access ? "grant" : !roots.length ? "pick" : "library",
+        b
+          ? "play"
+          : available
+            ? "player"
+            : access
+              ? "grant"
+              : !roots.length
+                ? "pick"
+                : "library",
         "",
-        b ? "Слушать или приостановить" : "Добавить книги",
+        b
+          ? "Слушать или приостановить"
+          : available
+            ? "Выбрать аудиокнигу"
+            : "Добавить книги",
         "deck",
         deckArt(accent, b?.title?.[0] || "Д"),
       );
@@ -694,35 +794,44 @@ function paintPlayer() {
         "Без сна",
       ) +
       button("more", "Ellipsis", "Закладки, история и отправка", "more");
-    const empty =
-      '<div class="welcome"><h3>' +
-      esc(
-        access
-          ? "Папка ждёт разрешения"
-          : !roots.length
-            ? "Начните с папки"
-            : "Добавьте аудиокниги",
-      ) +
-      "</h3><p>" +
-      esc(
-        access
-          ? "Подтвердите доступ к сохранённой библиотеке."
-          : !roots.length
-            ? "Подключите книги с компьютера или скачайте покупки из ЛитРес."
-            : "Откройте папку с аудиофайлами или скачайте их из ЛитРес.",
-      ) +
-      "</p><div>" +
-      labeled(
-        access ? "grant" : !roots.length ? "pick" : "roots",
-        "FolderOpen",
-        access
-          ? "Разрешить доступ"
-          : !roots.length
-            ? "Выбрать папку"
-            : "Ваши папки",
-        "mainact",
-      ) +
-      "</div></div>";
+    const choose = labeled(
+      "player",
+      "Headphones",
+      "Выбрать аудиокнигу",
+      "mainact",
+    );
+    const empty = available
+      ? '<div class="welcome"><h3>Что послушаем?</h3><p>Нажмите на пластинку или выберите книгу из списка.</p><div>' +
+        choose +
+        "</div></div>"
+      : '<div class="welcome"><h3>' +
+        esc(
+          access
+            ? "Папка ждёт разрешения"
+            : !roots.length
+              ? "Начните с папки"
+              : "Добавьте аудиокниги",
+        ) +
+        "</h3><p>" +
+        esc(
+          access
+            ? "Подтвердите доступ к сохранённой библиотеке."
+            : !roots.length
+              ? "Подключите книги с компьютера или скачайте покупки из ЛитРес."
+              : "Откройте папку с аудиофайлами или скачайте их из ЛитРес.",
+        ) +
+        "</p><div>" +
+        labeled(
+          access ? "grant" : !roots.length ? "pick" : "roots",
+          "FolderOpen",
+          access
+            ? "Разрешить доступ"
+            : !roots.length
+              ? "Выбрать папку"
+              : "Ваши папки",
+          "mainact",
+        ) +
+        "</div></div>";
     $(".hifi").innerHTML =
       '<div class="console">' +
       (b
@@ -747,11 +856,13 @@ function paintPlayer() {
         speed +
         mark +
         button("more", "Ellipsis", "Таймер, закладки и история", "icon")
-      : labeled(
-          access ? "grant" : !roots.length ? "pick" : "roots",
-          "FolderOpen",
-          access ? "Разрешить доступ" : "Выбрать папку",
-        ) + labeled("library", "CloudDownload", "ЛитРес");
+      : available
+        ? choose
+        : labeled(
+            access ? "grant" : !roots.length ? "pick" : "roots",
+            "FolderOpen",
+            access ? "Разрешить доступ" : "Выбрать папку",
+          ) + labeled("library", "CloudDownload", "ЛитРес");
     for (const n of [$(".art"), $(".mini")]) bindArt(n);
     $$(".track input").forEach((input) => {
       input.oninput = () => {
@@ -828,15 +939,21 @@ function paintPlayer() {
 function acceptStatus(next) {
   const previous = sound;
   sound = next;
+  if (sound.playing && !previous.playing)
+    hallFrame.contentWindow.dowlitHall?.pause();
   if (sound.loaded && sound.rootId === rootId && !sound.replay && sound.place) {
-    const item = books.find(selectedAudio);
-    if (item) Object.assign(item, sound.place);
+    const item = books.find((b) => selectedAudio(currentEdition(b)));
+    if (item) {
+      const edition = item.editions.find((e) => e.id === sound.id);
+      if (edition) Object.assign(edition, sound.place);
+      if (item.id === sound.id) Object.assign(item, sound.place);
+    }
   }
   if (previous.playing && !sound.playing && previous.rootId) {
     queueSnapshot(previous.rootId, 800);
   }
   if (sound.playing && (!previous.playing || previous.id !== sound.id)) {
-    const b = books.find((b) => selectedAudio(b));
+    const b = books.find((b) => selectedAudio(currentEdition(b)));
     if (b) {
       b.lastPlayed = Date.now();
       if (section === "cabinet") fillCase("audio");
@@ -874,17 +991,59 @@ async function usePlayer(b = featured(), play = false, trackId) {
   if (!b) throw Error("Сначала выберите аудиокнигу.");
   if (selectedAudio(b) && !trackId) {
     if (play) acceptStatus(await engine.toggle());
-  } else
-    acceptStatus(await engine.load(b.id, { rootId: b.rootId, play, trackId }));
+  } else {
+    try {
+      acceptStatus(
+        await engine.load(b.id, { rootId: b.rootId, play, trackId }),
+      );
+    } catch (error) {
+      // Media failures leave the player on the chooser with a retry button.
+      if (engine.snapshot().error) show("player");
+      throw error;
+    }
+  }
 }
 async function pane(name, options) {
-  await readyPlayer;
-  if (!sound.loaded && featured() && name !== "books") await usePlayer();
-  acceptStatus(await engine.showPane(name, options));
   show("player");
+  await readyPlayer;
+  const paneName = !sound.loaded && name === "chapters" ? "books" : name;
+  acceptStatus(await engine.showPane(paneName, options));
 }
 let pendingAudioBatch;
 window.dowlitShell = Object.freeze({
+  hallSnapshot: () => hallSnapshot,
+  hallPlaying() {
+    if (section !== "hall") return hallFrame.contentWindow.dowlitHall?.pause();
+    if (engine) engine.pausePlayback().catch(failure);
+  },
+  hallAction(action) {
+    if (["roots", "pick", "fullscreen"].includes(action)) run(action);
+  },
+  hallDrop(data) {
+    addBooks(captureDrop(data)).catch(failure);
+  },
+  hallUnavailable(message) {
+    hallMessage(
+      message,
+      labeled("refresh", "RefreshCw", "Обновить полки", "mainact") +
+        labeled("files", "Folder", "Открыть файлы"),
+    );
+    mountedStamp = "";
+  },
+  hasSupplement: (id) => !!hallBook(id)?.supplement,
+  showSupplement(id) {
+    const book = hallBook(id);
+    if (book?.supplement) details({ ...book.supplement, index: book.index });
+  },
+  sendHallBook(id) {
+    const book = hallBook(id);
+    if (!book) return notice("Обновите полки и выберите книгу снова.");
+    selected = book;
+    const [, key] = JSON.parse(id);
+    fileIndex =
+      book.kind === "audio" ? 0 : Math.max(0, book.localIds.indexOf(key));
+    copyPanel(key);
+  },
   takeAudioBatch(nonce, folder) {
     if (
       !pendingAudioBatch ||
@@ -912,11 +1071,11 @@ window.dowlitShell = Object.freeze({
       if (action === "showHistory")
         return await pane("history", { id: editionId, rootId });
       if (action === "play" && editionId) {
+        show("player");
         await readyPlayer;
         acceptStatus(
           await engine.load(editionId, { rootId, trackId, play: true }),
         );
-        show("player");
         return;
       }
       return await pane("chapters");
@@ -964,7 +1123,7 @@ function showMore() {
 }
 
 // The download destination and the folder being browsed are independent.
-let portable = { portable: false, history: false },
+let portable = catalogOptions(),
   prefsRoot = "",
   rootsRevision = 0;
 async function syncRoots(prefer) {
@@ -992,12 +1151,13 @@ async function syncRoots(prefer) {
     "";
   if (id !== rootId) {
     watcher.stop();
+    resetHall();
     inventory = [];
     missing = [];
     rootId = id;
     scannedAt = 0;
     books = [];
-    portable = { portable: false, history: false };
+    portable = catalogOptions();
     clearArt();
     shelfOffsets.clear();
     if (id) localStorage.setItem("cabinet-root", id);
@@ -1007,7 +1167,8 @@ async function syncRoots(prefer) {
 }
 const watcher = watchFolder({
   enabled: () =>
-    section === "cabinet" &&
+    isShelf() &&
+    !busyHall() &&
     !scanToken &&
     !importing &&
     !access &&
@@ -1054,13 +1215,33 @@ async function refresh({
             ? "Проверяем книги · " + count + " из " + total
             : "Найдено файлов — " + count;
         for (const n of $$(".bare h3")) n.textContent = status;
+        if (section === "hall" && !mountedStamp && $("#hall-message h2"))
+          $("#hall-message h2").textContent = status;
       },
     });
     if (token.signal.aborted || result.rootId !== rootId) return;
     inventory = result.files;
     missing = result.missing;
     watcher.start(result.root, inventory);
-    books = result.books;
+    hallSnapshot = result;
+    hallStamp = JSON.stringify([
+      rootId,
+      inventory.map((r) => [r.path, r.size, r.lastModified]),
+      result.books
+        .map((b) => [
+          b.id,
+          b.bookId,
+          b.title,
+          b.author,
+          b.series,
+          b.narrator,
+          b.coverPath,
+          b.version,
+          b.paths,
+        ])
+        .sort(([a], [b]) => a.localeCompare(b)),
+    ]);
+    books = groupShelfBooks(result.books);
     books.forEach((b, i) => (b.index = i));
     if (activeDialog === "find") {
       const list = $(".hits"),
@@ -1081,7 +1262,11 @@ async function refresh({
         result.warning || "Запись приостановлена. Обновите полки.",
       );
     else if (portable.portable) queueSnapshot(rootId, 600);
-    if (engine?.snapshot().loaded && (rescan || options))
+    if (
+      (section === "player" || engine?.snapshot().loaded) &&
+      engine &&
+      (rescan || options)
+    )
       engine.refresh().catch(failure);
     return !result.warning;
   } catch (e) {
@@ -1089,6 +1274,7 @@ async function refresh({
     access = e.code === "FOLDER_PERMISSION";
     if (access || !rootId) {
       watcher.stop();
+      resetHall();
       inventory = [];
       missing = [];
       books = [];
@@ -1111,8 +1297,8 @@ async function chooseFolder() {
   close();
   if (first)
     await calls("updateSettings", { settings: { destination: "folder" } });
-  if ((await refresh({ prefer: id, rescan: true })) && !portable.portable)
-    notice("Чтобы хранить закладки с книгами, нажмите имя папки в шапке.");
+  if ((await refresh({ prefer: id, rescan: true })) && portable.portable)
+    notice("Библиотека подключена. Данные сохраняются в .dowlit");
 }
 async function addBooks(drop) {
   if (importing || scanToken) {
@@ -1147,7 +1333,7 @@ async function addBooks(drop) {
 const dropZone = $(".drop-books");
 function fileDrag(e) {
   return (
-    section === "cabinet" &&
+    isShelf() &&
     !document.querySelector("dialog[open]") &&
     [...e.dataTransfer.types].includes("Files")
   );
@@ -1239,9 +1425,9 @@ function folders() {
             ? labeled("grant", "FolderOpen", "Разрешить доступ", "mainact")
             : '<label><input type="checkbox" id="portable" ' +
               (portable.portable ? "checked" : "") +
-              '>Хранить каталог, позиции и закладки в папке</label><label><input type="checkbox" id="history" ' +
+              '>Хранить каталог, настройки, загрузки и закладки в папке</label><label><input type="checkbox" id="history" ' +
               (portable.history ? "checked" : "") +
-              '>Сохранять и историю чтения и прослушивания</label><p class="soft">В .dowlit сохраняются переносимые записи и база library.sqlite. Они доступны всем, у кого есть доступ к папке. Для переноса скопируйте всю папку .dowlit. Отключение не удаляет записанные данные.</p><div class="sql" role="status"></div><div class="actionRow">' +
+              '>Сохранять и историю чтения и прослушивания</label><p class="soft">После переустановки выберите эту папку. Настройки, позиции и очередь загрузок восстановятся из .dowlit. Данные видны всем, у кого есть доступ к папке. При отключении прежние записи останутся.</p><div class="profile-status" role="status"></div><div class="sql" role="status"></div><div class="actionRow">' +
               labeled("savePrefs", "Check", "Применить", "mainact") +
               (rootId !== mainRoot
                 ? labeled("default", "Download", "Скачивать сюда")
@@ -1251,6 +1437,7 @@ function folders() {
         : ""),
   );
   if ($("#portable")) {
+    paintProfile();
     if (portable.portable)
       $(".prefs .sql").textContent =
         sqlStatus.get(rootId) || "База обновляется автоматически";
@@ -1410,6 +1597,7 @@ function results(limit = 60) {
 }
 function details(b) {
   if (!b) return;
+  b = currentEdition(b);
   if (b.external) {
     void pane("chapters").catch(failure);
     return;
@@ -1431,20 +1619,37 @@ function details(b) {
   const audio = b.kind === "audio",
     playing = selectedAudio(b) && sound.playing;
   const files =
-    !audio && b.files.length > 1
-      ? '<label class="pick-format">Формат<select>' +
-        b.files
+    audio && b.editions.length > 1
+      ? '<details class="audio-format"><summary>Запись · ' +
+        esc(b.version) +
+        '</summary><label class="pick-format">Формат записи<select>' +
+        b.editions
           .map(
-            (f, i) =>
+            (e, i) =>
               '<option value="' +
               i +
-              '">' +
-              esc(f.extension.toUpperCase() + " · " + formatBytes(f.size)) +
+              '"' +
+              (e.id === b.id ? " selected" : "") +
+              ">" +
+              esc((e.version || shelfFormat(e)) + " · " + formatBytes(e.size)) +
               "</option>",
           )
           .join("") +
-        "</select></label>"
-      : "";
+        "</select></label></details>"
+      : !audio && b.files.length > 1
+        ? '<label class="pick-format">Формат<select>' +
+          b.files
+            .map(
+              (f, i) =>
+                '<option value="' +
+                i +
+                '">' +
+                esc(shelfFormat(f) + " · " + formatBytes(f.size)) +
+                "</option>",
+            )
+            .join("") +
+          "</select></label>"
+        : "";
   panel(
     "details",
     audio ? "Аудиокнига" : "Книга",
@@ -1500,6 +1705,7 @@ function details(b) {
             "mainact",
           )
         : labeled("read", "BookOpen", "Читать", "mainact")) +
+      (b.supplement ? labeled("supplement", "BookOpen", "Приложение") : "") +
       labeled("send", "Send", "На устройство") +
       labeled("info", "Settings", "Сведения") +
       (audio
@@ -1508,15 +1714,24 @@ function details(b) {
       "</div>",
   );
   const update = () => {
-    const f = b.files[fileIndex];
+    const f = selected.files[fileIndex];
     $(".bookpath").textContent = f.path;
     if (!audio) {
       const btn = $("[data-do=read]");
-      btn.hidden = !f.readable;
+      const pdf = /(?:^|\.)pdf$/i.test(f.extension);
+      btn.hidden = !f.readable && !pdf;
       $(".bookpath").className =
         "soft bookpath" +
-        (f.readable ? "" : f.extension === "zip" ? " archive" : " unsupported");
-      if (b.lastPlayed && fileIndex === 0) {
+        (f.readable || pdf
+          ? ""
+          : f.extension === "zip"
+            ? " archive"
+            : " unsupported");
+      if (pdf) {
+        btn.lastChild.textContent = "Открыть PDF";
+        btn.setAttribute("aria-label", "Открыть PDF");
+        btn.title = "Открыть PDF в новой вкладке";
+      } else if (b.lastPlayed && fileIndex === 0) {
         btn.lastChild.textContent = "Продолжить";
         btn.setAttribute("aria-label", "Продолжить чтение");
         btn.title = "Продолжить чтение";
@@ -1529,29 +1744,113 @@ function details(b) {
   };
   if ($(".pick-format select"))
     $(".pick-format select").onchange = (e) => {
-      fileIndex = Number(e.target.value);
+      if (audio) {
+        const edition = b.editions[+e.target.value];
+        selected = { ...b, ...edition };
+        $(".audio-format summary").textContent = "Запись · " + edition.version;
+        const btn = $(".actionRow [data-do=start]");
+        const playing =
+          sound.loaded &&
+          sound.id === edition.id &&
+          sound.rootId === b.rootId &&
+          sound.playing;
+        const text = playing
+          ? "Пауза"
+          : edition.lastPlayed
+            ? "Продолжить"
+            : "Слушать";
+        btn.innerHTML = icon(playing ? "Pause" : "Play") + text;
+        btn.title = text;
+        btn.setAttribute("aria-label", text);
+        $(".pair .desc").textContent = [
+          selected.series,
+          selected.genre,
+          selected.version,
+          "Дорожек · " + selected.paths.length,
+          formatBytes(selected.size),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        const bar = $(".pair .progress-line");
+        if (bar) {
+          bar.hidden = !edition.lastPlayed;
+          bar.firstElementChild.style.width =
+            Math.round(edition.progress * 100) + "%";
+        }
+      } else fileIndex = Number(e.target.value);
       update();
     };
   update();
 }
-function copyPanel() {
+function copyOptions(book) {
+  const documents = book.kind === "audio" ? book.supplement : book;
+  const options =
+    book.kind === "audio"
+      ? book.editions.map((e) => ({
+          book: e,
+          paths: e.paths,
+          label: (e.version || shelfFormat(e)) + " · " + formatBytes(e.size),
+        }))
+      : [];
+  for (const f of documents?.files || [])
+    options.push({
+      book: documents,
+      paths: [f.path],
+      label: shelfFormat(f) + " · " + formatBytes(f.size),
+    });
+  return options;
+}
+let transfer;
+function copyPanel(preferredId) {
   const b = selected;
   if (!b || b.external) return;
-  const paths = b.kind === "audio" ? b.paths : [b.files[fileIndex].path];
+  const choices = copyOptions(b);
+  const initial =
+    b.kind === "audio"
+      ? Math.max(
+          0,
+          choices.findIndex((c) => c.book.id === (preferredId || b.id)),
+        )
+      : fileIndex;
   panel(
     "copy",
     "Копия на устройство",
     "<h3>" +
       esc(b.title) +
-      '</h3><p class="desc">Файлов для копирования — ' +
-      paths.length +
-      ". Выберите папку подключённого диска или ридера. Файлы с совпадающими именами останутся на месте, новые получат номер.</p>" +
+      "</h3>" +
+      (choices.length > 1
+        ? '<label class="pick-format">Формат<select id="copy-format">' +
+          choices
+            .map(
+              (c, i) =>
+                '<option value="' +
+                i +
+                '"' +
+                (i === initial ? " selected" : "") +
+                ">" +
+                esc(c.label) +
+                "</option>",
+            )
+            .join("") +
+          "</select></label>"
+        : "") +
+      '<p class="desc" id="copy-count"></p><p class="desc">Выберите папку подключённого диска или ридера. Файлы с совпадающими именами останутся на месте, новые получат номер.</p>' +
       labeled("copy", "FolderOpen", "Выбрать папку на устройстве", "mainact"),
   );
+  function select(index) {
+    transfer = choices[index];
+    $("#copy-count").textContent =
+      "Файлов для копирования — " +
+      transfer.paths.length +
+      " · " +
+      transfer.label;
+  }
+  select(initial);
+  if ($("#copy-format"))
+    $("#copy-format").onchange = (e) => select(+e.target.value);
 }
 async function copy() {
-  const b = selected,
-    paths = b.kind === "audio" ? b.paths : [b.files[fileIndex].path];
+  const { book: b, paths } = transfer;
   const dir = await showDirectoryPicker({
     id: "dowlit-device",
     mode: "readwrite",
@@ -1639,9 +1938,15 @@ function show(
   if (copyToken) return;
   if (dialog.open) close();
   const target = routeFor(page);
-  if (!["cloud", "files", "reader", "player", "cabinet"].includes(target))
+  if (
+    !["cloud", "files", "reader", "player", "cabinet", "hall"].includes(target)
+  )
     return;
   const before = section;
+  if (before === "hall" && target !== "hall")
+    hallFrame.contentWindow.dowlitHall?.pause();
+  if (target === "hall" || target === "cabinet") homeView = target;
+  if (target !== "hall") $("#hall-message").hidden = true;
   if (before !== target) $(".roomNote").hidden = true;
   if (before === "reader" && target !== "reader") {
     const reader = $("#reader"),
@@ -1660,7 +1965,10 @@ function show(
   for (const b of $$(".sources button"))
     b.setAttribute("aria-pressed", String(routeFor(b.dataset.do) === target));
   for (const b of $$(".tools [data-do]"))
-    b.hidden = target !== "cabinet" && b.dataset.do !== "fullscreen";
+    b.hidden =
+      target !== "cabinet" &&
+      b.dataset.do !== "fullscreen" &&
+      !(target === "hall" && ["import", "refresh"].includes(b.dataset.do));
   $(".back").hidden = target !== "cabinet" || !zoom;
   if (target === "cloud") {
     const cloud = $("#cloud");
@@ -1704,12 +2012,18 @@ function show(
     readerKey = "reader.html?" + new URLSearchParams({ root: folder, file });
     $("#reader").src = readerKey;
   }
-  if (target === "cabinet") {
+  if (isShelf()) {
     render();
-    if (before !== "cabinet" && !scanToken)
+    if (
+      !starting &&
+      before !== target &&
+      !scanToken &&
+      (dirty || !["cabinet", "hall"].includes(before))
+    )
       refresh({ rescan: dirty }).catch(failure);
   }
   if (before !== target) {
+    if (target === "hall" && !hallFrame.hidden) hallFrame.contentWindow.focus();
     if (target === "player" || target === "reader")
       $("#" + target).contentWindow.focus();
     else if (target === "cabinet" && before === "reader")
@@ -1722,7 +2036,9 @@ function route() {
   const dest = location.hash.slice(1);
   if (dest === "player") pane("chapters").catch(failure);
   else if (dest === "reader" && readerKey) show("reader");
-  else show([...cloudRoutes, "files"].includes(dest) ? dest : "cabinet");
+  else if ([...cloudRoutes, "files", "cabinet", "hall"].includes(dest))
+    show(dest);
+  else show(preferredView(), { remember: false });
 }
 for (const frame of $$(".page")) {
   frame.addEventListener("load", () => {
@@ -1737,7 +2053,7 @@ for (const frame of $$(".page")) {
       const file = link.pathname.split("/").pop();
       if (file === "cabinet.html") {
         e.preventDefault();
-        show("cabinet");
+        show(homeView);
       }
       if (file === "library.html" && frame.id !== "cloud") {
         e.preventDefault();
@@ -1766,7 +2082,7 @@ window.addEventListener("message", (e) => {
     e.source === $("#reader").contentWindow &&
     e.data?.type === "dowlit-close-reader"
   )
-    show("cabinet");
+    show(homeView);
 });
 window.addEventListener("hashchange", route);
 async function handle(action) {
@@ -1777,7 +2093,15 @@ async function handle(action) {
       break;
     case "files":
     case "library":
+      show(act);
+      break;
+    case "home":
+      show(homeView);
+      break;
+    case "hall":
     case "cabinet":
+      localStorage.setItem(viewKey, act);
+      window.dispatchEvent(new Event("dowlit-ui-change"));
       show(act);
       break;
     case "import":
@@ -1790,13 +2114,13 @@ async function handle(action) {
       const id = roots[+arg]?.rootId;
       if (!id) return;
       close();
-      show("cabinet");
+      show(homeView);
       await refresh({ prefer: id, rescan: true });
       break;
     }
     case "pick":
       await chooseFolder();
-      show("cabinet");
+      show(homeView);
       break;
     case "grant": {
       const handle = await getLibraryDirectoryById(rootId, {
@@ -1805,7 +2129,7 @@ async function handle(action) {
       if (!handle) throw Error("Папка недоступна. Выберите её заново.");
       close();
       await refresh({ rescan: true });
-      show("cabinet");
+      show(homeView);
       break;
     }
     case "default": {
@@ -1833,16 +2157,6 @@ async function handle(action) {
         );
       break;
     }
-    case "hall": {
-      close();
-      if (rootId) localStorage.setItem("cabinet-root", rootId);
-      await chrome.tabs.create({
-        url:
-          chrome.runtime.getURL("src/hall/index.html") +
-          (rootId ? "#cabinet" : ""),
-      });
-      break;
-    }
     case "view":
       panel(
         "view",
@@ -1866,20 +2180,7 @@ async function handle(action) {
                 (mode === layout ? icon("Check") : ""),
             ),
           )
-          .join("") +
-          button(
-            "hall",
-            "LibraryBig",
-            "Открыть 3D-зал",
-            "option",
-            "<span><strong>3D-зал · бета</strong><small>" +
-              (rootId
-                ? "Текущая папка в новой вкладке. Закладки и история хранятся отдельно."
-                : "Посмотреть зал с примерами в новой вкладке") +
-              "</small></span>" +
-              icon("ArrowUpRight"),
-          ) +
-          rendererField(),
+          .join("") + rendererField(),
       );
       break;
     case "layout":
@@ -1948,12 +2249,34 @@ async function handle(action) {
     case "now":
       details(featured());
       break;
-    case "read":
+    case "supplement":
+      details({ ...selected.supplement, index: selected.index });
+      break;
+    case "read": {
+      const doc = selected.files[fileIndex];
+      if (/(?:^|\.)pdf$/i.test(doc.extension)) {
+        const root = await getLibraryDirectoryById(selected.rootId, {
+          requestPermission: true,
+        });
+        const file = await (await resolveFile(root, doc.path)).getFile();
+        if (!(await file.slice(0, 1024).text()).includes("%PDF-"))
+          throw Error("Не удалось распознать PDF.");
+        const url = URL.createObjectURL(
+          file.slice(0, file.size, "application/pdf"),
+        );
+        try {
+          await chrome.tabs.create({ url });
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        }
+        break;
+      }
       show("reader", {
         file: selected.files[fileIndex].path,
         folder: selected.rootId,
       });
       break;
+    }
     case "info":
       editCard(selected);
       break;
@@ -1994,16 +2317,19 @@ async function handle(action) {
       await usePlayer(selected, true);
       break;
     case "play":
+      if (!featured()) return pane("books");
       await usePlayer(featured(), true);
       break;
     case "plus":
     case "minus":
+      if (!featured()) return;
       await usePlayer();
       acceptStatus(
         await engine.skip(act === "plus" ? sound.forward : -sound.back),
       );
       break;
     case "mark":
+      if (!featured()) return pane("books");
       await usePlayer();
       acceptStatus(await engine.bookmark());
       notice("Закладка добавлена · " + fmt(sound.position));
@@ -2084,10 +2410,7 @@ async function syncFolderDialog() {
   await syncRoots();
   if (previous !== rootId) await refresh();
   if (rootId)
-    portable = (await db.get("meta", "audio-config:" + rootId))?.options || {
-      portable: false,
-      history: false,
-    };
+    portable = catalogOptions(await db.get("meta", "audio-config:" + rootId));
   folders();
 }
 function run(action) {
@@ -2181,11 +2504,18 @@ async function updateCloud() {
     tryRefresh();
   }
 }
+function busyHall() {
+  return (
+    section === "hall" &&
+    (hallFrame.contentWindow.dowlitHall?.playing ||
+      hallFrame.contentDocument?.querySelector("dialog[open]"))
+  );
+}
 function tryRefresh() {
   clearTimeout(refreshTimer);
-  if (section === "cabinet" && !scanToken)
+  if (isShelf() && !scanToken)
     refreshTimer = setTimeout(() => {
-      if (!dialog.open && !importing && !scanToken && section === "cabinet")
+      if (!dialog.open && !importing && !scanToken && isShelf() && !busyHall())
         refresh({ rescan: dirty }).catch(failure);
     }, 500);
 }
@@ -2224,8 +2554,27 @@ new ResizeObserver(() => {
   clearTimeout(resizeFrame);
   if (section === "cabinet") resizeFrame = setTimeout(render, 80);
 }).observe($(".stage"));
+function paintProfile() {
+  const node = $(".prefs .profile-status");
+  if (node)
+    node.textContent = portable.portable ? profileStatus(prefsRoot) : "";
+}
+window.addEventListener("dowlit-profile-status", paintProfile);
+window.addEventListener("dowlit-restored", () => {
+  const saved = localStorage.getItem("cabinet-view");
+  if (Object.hasOwn(modes, saved)) layout = saved;
+  if (localStorage.getItem(viewKey)) {
+    homeView = preferredView();
+    if (isShelf() && section !== homeView) show(homeView);
+  }
+  render();
+  updateCloud().catch(failure);
+});
 initPlayer();
 startLocalProcessing();
 route();
+starting = false;
 refresh({ rescan: true }).catch(failure);
 updateCloud().catch(failure);
+
+watchProfiles();

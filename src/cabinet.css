@@ -1875,6 +1875,10 @@ main.dl-room {
     font-size: 13px;
     line-height: 1.55;
   }
+  .prefs .profile-status:empty {
+    display: none;
+  }
+  .prefs .profile-status,
   .prefs .sql {
     font-size: 13px;
     color: var(--brass);
@@ -2240,5 +2244,55 @@ main.dl-room {
     .alcove .deck svg {
       height: 100%;
     }
+  }
+}
+@scope (.dl-room) {
+  #hall-message {
+    display: grid;
+    place-content: center;
+    text-align: center;
+    gap: 20px;
+    flex: 1;
+    padding: 24px;
+    background: radial-gradient(ellipse at 50% 32%, #3d3021, #191510 74%);
+  }
+  #hall-message h2 {
+    font: clamp(22px, 2vw, 36px) var(--serif);
+  }
+  #hall-message .actionRow {
+    justify-content: center;
+  }
+  .sources button {
+    padding-inline: clamp(9px, 1.06cqw, 20px);
+  }
+  @container room (max-width: 1120px) {
+    .home .brand,
+    .sources .counter {
+      display: none;
+    }
+    .sources button {
+      padding-inline: 8px;
+    }
+  }
+  @container room (max-width: 900px) {
+    .sources button {
+      padding-inline: 6px;
+    }
+  }
+  @container room (max-width: 680px) {
+    .sources button {
+      flex: 1 0 auto;
+      padding-inline: 2px;
+    }
+  }
+}
+@scope (.dl-room) {
+  .audio-format {
+    margin-block: 14px;
+    color: var(--brass);
+  }
+  .audio-format summary {
+    cursor: pointer;
+    width: fit-content;
   }
 }

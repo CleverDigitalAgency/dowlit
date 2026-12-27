@@ -135,6 +135,9 @@ export function openReader(book) {
   function store(key, value) {
     try {
       localStorage.setItem(key, JSON.stringify(value));
+      window.dispatchEvent(
+        new CustomEvent("dowlit-ui-change", { detail: { key } }),
+      );
     } catch {
       notice("Браузер не разрешил сохранить изменения.");
     }
@@ -378,6 +381,7 @@ export function openReader(book) {
     measure();
     save();
   }
+  dialog.addEventListener("dowlit-pause", flush);
   dialog.onclose = () => {
     cancelAnimationFrame(frame);
     clearTimeout(toastTimer);
@@ -436,7 +440,7 @@ export function openReader(book) {
 
   displayTitle(book.title);
   $(".rd-title small").textContent = book.file
-    ? book.file.name.split(".").pop().toUpperCase()
+    ? book.format || book.file.name.split(".").pop().toUpperCase()
     : book.adapted
       ? "Демо по мотивам книги"
       : "Демо-фрагмент";

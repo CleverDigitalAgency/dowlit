@@ -144,6 +144,13 @@ async function setup(t) {
 
 test("portable SQLite snapshot includes only this folder's books and bookmarks; history is opt-in", async (t) => {
   const { root, meta } = await setup(t);
+  const old = meta.get("audio-index:first");
+  old.files.push({ kind: "text", path: "Автор/._Город.txt", extension: "txt" });
+  old.editions[0].tracks.push({ id: "legacy", path: "Роман/._01.mp3" });
+  old.editions.push({
+    id: "system",
+    tracks: [{ id: "ghost", path: "__MACOSX/01.mp3" }],
+  });
   const query = workerForTest(t);
   assert.deepEqual(await writeSnapshot("first"), { written: true });
   assert.deepEqual(

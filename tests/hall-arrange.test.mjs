@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { arrange, authorsOf, key, seriesOf } from "../src/hall/arrange.js";
+import {
+  arrange,
+  authorsOf,
+  bookShelves,
+  key,
+  seriesOf,
+} from "../src/hall/arrange.js";
 import { cabinetSizes, shelfRows, shelves, W } from "../src/hall/layout.js";
 
 const title = (n, author, kind = "text") => ({
@@ -28,6 +34,27 @@ test("metadata uses normalized exact names and preserves original spelling", () 
     seriesOf({ series: "Путь", seriesNames: ["путь", " Ветер ", "", null] }),
     ["Путь", "Ветер"],
   );
+});
+
+test("a grouped card inherits just one shelf and can return to automatic placement", () => {
+  const book = {
+    ...title(1, "Автор", "audio"),
+    id: "m4b",
+    variants: [{ id: "m4b" }, { id: "mp3" }, { id: "m4a" }],
+  };
+  const library = { audio: [book] };
+  const saved = Object.freeze({
+    mp3: "Старая полка",
+    m4a: "Другая полка",
+    missing: "Без изменений",
+  });
+  const books = bookShelves([book], saved);
+  assert.deepEqual(books, { m4b: saved.mp3, missing: saved.missing });
+  assert.equal(arrange(library, { books }).placements.get(book).name, saved.mp3);
+  assert.equal(bookShelves([book], { ...saved, m4b: "Полка" }).m4b, "Полка");
+  delete books.m4b;
+  assert.deepEqual(bookShelves([book], books), { missing: saved.missing });
+  assert.deepEqual(bookShelves([book]), {});
 });
 
 test("one work in two formats counts once, co-authors count separately", () => {

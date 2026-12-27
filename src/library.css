@@ -707,7 +707,7 @@ main {
   font-size: 10px;
   color: #87927e;
 }
-.checkbox-label {
+.checkbox-label:not([hidden]) {
   display: inline-flex !important;
   align-items: center;
   gap: 8px !important;
@@ -3888,14 +3888,16 @@ dialog::backdrop {
   }
 }
 
-#preview-zip-switch:not([hidden]) {
+#preview-zip-switch:not([hidden]),
+#preview-restore-switch:not([hidden]) {
   display: flex;
   align-items: center;
   gap: 9px;
   margin: 12px 0;
   cursor: pointer;
 }
-#preview-zip-switch input {
+#preview-zip-switch input,
+#preview-restore-switch input {
   flex: 0 0 auto;
 }
 #folder-example {

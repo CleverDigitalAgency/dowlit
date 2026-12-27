@@ -1,4 +1,6 @@
+import { watchProfiles } from "./portable-client.js";
 import { openOriginals } from "./originals-ui.js";
+import { openOptimizer } from "./optimizer-ui.js";
 import { listImportedOriginals } from "./import-originals.js";
 import { searchFilter, narratorCredit } from "./cabinet-shelves.js";
 import { audioBatchEditor } from "./audio-batch-ui.js";
@@ -202,6 +204,9 @@ function setBusy(kind, title) {
     throw new Error("Дождитесь завершения текущей операции или остановите её.");
   operation = { kind, controller: new AbortController(), title };
   document.body.classList.add("local-busy");
+  // Disable file actions immediately, before the first asynchronous read.
+  // Waiting for render() leaves a race during the portable profile scan.
+  renderSelection();
   $("operation-panel").hidden = false;
   $("operation-title").textContent = title;
   $("operation-detail").textContent = "Подготовка…";
@@ -673,6 +678,7 @@ function renderFiles() {
       renderRow,
       renderSelection,
       edit: editLocalBook,
+      optimize: (book) => optimize(book.paths),
       send: sendLocalBook,
       displayError,
       revealMatches: !!q || !!format,
@@ -824,6 +830,10 @@ function renderRow(row) {
 function renderSelection() {
   syncBookSelection?.(!!operation || folderChanging);
   $("organize-library").disabled = !!operation || !rows.length;
+  $("optimize-library").disabled = !!operation || !root;
+  $("optimize-label").textContent = selected.size
+    ? "Оптимизировать выбранные"
+    : "Оптимизировать";
   const chosen = selectedRows(),
     n = chosen.length,
     shown = visible.filter((r) => selected.has(r.id)).length;
@@ -2060,7 +2070,25 @@ async function applyBatch(plan, id, closeEditor) {
     result.errors,
   );
 }
+async function optimize(paths) {
+  assertIdle();
+  if (!root) throw Error("Сначала выберите библиотеку.");
+  const scope = paths || selectedRows().map((r) => r.path);
+  await openOptimizer({
+    root,
+    rootId: localRootId,
+    rows,
+    books: groupLocalBooks(rows, playable),
+    selection: scope.length ? new Set(scope) : null,
+    writableRoot,
+    after: async (completed) => {
+      selected.clear();
+      await scan({ completed });
+    },
+  });
+}
 const actions = {
+  optimize: () => optimize(),
   "audio-batch": () => {
     const items = selected.size ? selectedRows() : visible;
     if (
@@ -2246,7 +2274,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 for (const dialog of document.querySelectorAll("dialog")) {
-  if (dialog.id === "audio-batch-dialog") continue;
+  if (["audio-batch-dialog", "optimizer-dialog"].includes(dialog.id)) continue;
   dialog.addEventListener("click", (event) => {
     if (event.target !== dialog) return;
     const r = dialog.getBoundingClientRect();
@@ -2372,3 +2400,5 @@ if (shell)
     },
   });
 init().catch(displayError);
+
+watchProfiles();

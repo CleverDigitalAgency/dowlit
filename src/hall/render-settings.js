@@ -45,6 +45,7 @@ export function watchRenderer(onChange) {
     if (target.id !== "hall-renderer") return;
     try {
       localStorage.setItem(key, target.value);
+      window.dispatchEvent(new Event("dowlit-ui-change"));
       temporary = undefined;
     } catch {
       temporary = target.value;

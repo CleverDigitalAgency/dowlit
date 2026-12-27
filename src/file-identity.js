@@ -1,5 +1,9 @@
 import { db } from "./db.js";
-import { fileExtension, resolveFile } from "./local-files.js";
+import {
+  fileExtension,
+  isLibrarySystemPath,
+  resolveFile,
+} from "./local-files.js";
 import { commitFileIdentities } from "./reader-store.js";
 
 const chunkSize = 4 * 1024 * 1024;
@@ -33,7 +37,20 @@ export async function fingerprintFile(file, { signal, onChunk } = {}) {
 }
 
 export async function cachedInventory(rootId) {
-  return (await db.get("meta", key(rootId))) || { files: [], missing: [] };
+  const stored = await db.get("meta", key(rootId));
+  if (!stored) return { files: [], missing: [] };
+  // Legacy indexes on macOS could treat a sidecar as an original, a
+  // duplicate, or a missing book. It must never participate in a relink.
+  const inventory = { ...stored };
+  for (const field of ["files", "missing", "hints", "vacated"]) {
+    if (!stored[field]) continue;
+    inventory[field] = stored[field].filter(
+      (item) => !isLibrarySystemPath(field === "vacated" ? item[0] : item.path),
+    );
+    if (inventory[field].length !== stored[field].length)
+      inventory.needsCleanup = true;
+  }
+  return inventory;
 }
 
 // Associate an opt-in, retagged copy with the input bytes until the next
@@ -93,7 +110,9 @@ export async function reconcileFiles(
   const active = new Map(previous.files.map((file) => [file.path, file]));
   const known = group(old, byPath);
   const now = Date.now();
-  const books = rows.filter((row) => tracked.has(row.kind));
+  const books = rows.filter(
+    (row) => tracked.has(row.kind) && !isLibrarySystemPath(row.path),
+  );
   const edits = new Map(renames.map((move) => [move.to, move]));
   const files = [];
   for (const row of books) {
@@ -205,6 +224,32 @@ export async function reconcileFiles(
       claim(targets[0], sources[0]);
     else ambiguous = true;
   }
+  // On a fresh installation a portable bookmark or edited cover may refer
+  // to an existing localId. Never use an imported size/date as a cache hit.
+  // Only attach that ID after a full content match, never as a rename.
+  if (!old.length && previous.hints?.length) {
+    const hints = group(previous.hints, (h) => h.fingerprint);
+    const actual = group(files, (f) => f.fingerprint);
+    for (const [digest, rows] of actual) {
+      const possible = hints.get(digest);
+      if (!possible) continue;
+      const indexed = group(possible, byPath);
+      for (const file of rows) {
+        const matches =
+          indexed.get(file.path) || (rows.length === 1 ? possible : []);
+        if (matches.length !== 1) continue;
+        const hint = matches[0];
+        if (
+          used.has(hint.localId) ||
+          fileExtension(hint.path) !== file.extension
+        )
+          continue;
+        used.add(hint.localId);
+        file.localId = hint.localId;
+        file.addedAt = hint.addedAt;
+      }
+    }
+  }
   const copies = group(files, (file) => file.fingerprint);
   const originals = new Set(
     old.filter((file) => !file.duplicateOf).map((file) => file.localId),
@@ -220,6 +265,7 @@ export async function reconcileFiles(
       // Only genuinely new files can be candidates for automatic filing.
       if (
         previous.key &&
+        !previous.hints &&
         !vacated.has(file.path) &&
         !unseen.has(byContent(file)) &&
         copies.get(file.fingerprint)?.length === 1
@@ -251,6 +297,7 @@ export async function reconcileFiles(
   const inventory = { key: key(rootId), files, missing, vacated: [...vacated] };
   const unchanged =
     previous.key &&
+    !previous.needsCleanup &&
     previous.files.length === files.length &&
     files.every((file, i) => {
       const prior = previous.files[i];

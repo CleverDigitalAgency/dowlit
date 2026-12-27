@@ -115,6 +115,24 @@ try {
       );
       refresh();
     };
+    window.restoreBook = () => {
+      const book = books.find((b) => b.id === "10001");
+      Object.assign(book, {
+        downloadRestricted: false,
+        downloadRestored: true,
+        isNew: true,
+        status: "new",
+        formats: ["epub"],
+      });
+      jobs.push({
+        id: "old-pdf",
+        bookId: book.id,
+        bookTitle: book.title,
+        status: "restored",
+        format: "pdf",
+      });
+      refresh();
+    };
     window.unpause = () => {
       queuePaused = false;
       refresh();
@@ -159,6 +177,7 @@ try {
       jobs.splice(0, jobs.length, ...tracks, ...files);
       refresh();
     };
+    window.chrome ||= {};
     chrome.tabs = { onRemoved: { addListener() {} } };
     chrome.runtime = {
       getContexts: async () => [],
@@ -627,6 +646,31 @@ try {
     await el("#detail-dialog").screenshot({
       path: join(process.env.DOWLIT_QA, "restricted-detail.png"),
     });
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.restoreBook());
+  await el('#navigation [data-route="new"]').click();
+  await textBook.locator(".book-select:enabled").waitFor({ state: "attached" });
+  assert.equal(
+    await textBook.locator(".book-state").innerText(),
+    "Снова доступно",
+  );
+  await el('[data-view="grid"]').click();
+  await textBook.locator(".cover-tag.new").waitFor();
+  assert.equal(
+    await textBook.locator(".cover-tag.new").innerText(),
+    "Снова доступно",
+  );
+  await textBook.locator(".cover-button").click();
+  await el("#detail-content .detail-tag")
+    .filter({ hasText: "Снова можно скачать" })
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await el('#navigation [data-route="downloads"]').click();
+  await filter("all");
+  const restored = el(".job-card").filter({ hasText: "Снова доступно" });
+  await restored.locator('[data-preview-id="10001"]').click();
+  await el("#preview-files a").first().waitFor();
+  assert.equal(await el("#preview-scope a").getAttribute("href"), story);
   await page.keyboard.press("Escape");
   await page.goto(origin + "/src/library.html#settings");
   const renderer = el("#hall-renderer");

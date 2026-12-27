@@ -33,7 +33,7 @@ function render(s) {
   $("connected").hidden = !connected;
   if (!connected) return;
   const status = s.connection?.status || "connected",
-    needsAuth = ["expired", "account-changed"].includes(status);
+    needsAuth = ["expired", "account-changed", "restored"].includes(status);
   $("auth-note").hidden = !needsAuth;
   $("auth-title").textContent =
     status === "account-changed"
@@ -49,7 +49,7 @@ function render(s) {
   const fresh = s.stats?.new ?? 0;
   $("new").textContent = fresh;
   $("new-btn").hidden = !fresh;
-  $("new-btn").textContent = `Посмотреть новые книги · ${fresh}`;
+  $("new-btn").textContent = `Посмотреть новое · ${fresh}`;
   const jobs = (s.jobs || []).filter((j) =>
     ["queued", "starting", "downloading", "paused"].includes(j.status),
   );

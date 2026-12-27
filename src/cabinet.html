@@ -9,10 +9,10 @@
     <link rel="stylesheet" href="cabinet-import.css" />
   </head>
   <body>
-    <main class="dl-room" data-layout="study" data-section="cabinet">
+    <main class="dl-room" data-layout="study" data-section="hall">
       <header class="top">
         <div class="home">
-          <button class="brand" data-do="cabinet" aria-label="Кабинет Dowlit">
+          <button class="brand" data-do="home" aria-label="Библиотека Dowlit">
             <i data-glyph="BookOpen"></i>Dowlit
           </button>
           <button class="folder" data-do="roots" title="Папки на компьютере">
@@ -21,7 +21,10 @@
           </button>
         </div>
         <nav class="sources" aria-label="Разделы">
-          <button data-do="cabinet" aria-pressed="true">
+          <button data-do="hall" aria-pressed="true">
+            <i data-glyph="Cube"></i>3D-зал
+          </button>
+          <button data-do="cabinet" aria-pressed="false">
             <i data-glyph="Armchair"></i>Кабинет
           </button>
           <button data-do="library">
@@ -108,6 +111,8 @@
         ></section>
       </div>
       <div class="mini"></div>
+      <div id="hall-message" role="status" hidden></div>
+      <iframe id="hall" class="page" title="3D-зал библиотеки" hidden></iframe>
       <iframe id="cloud" class="page" title="ЛитРес и загрузки" hidden></iframe>
       <iframe
         id="files"

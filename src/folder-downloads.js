@@ -7,6 +7,8 @@ import {
 import { isCoverJob } from "./cover-source.js";
 import { downloadMime, unexpectedBookMime } from "./download-mime.js";
 import { checkBookFormat } from "./download-validation.js";
+import { inspectZipTracks, extractedKey } from "./zip-tracks.js";
+import { fileChapter } from "./core.js";
 import { htmlFromArchive } from "./html-from-archive.js";
 import {
   validateRelativePath,
@@ -86,9 +88,10 @@ function source(job) {
 }
 async function identity(job) {
   const info = source(job);
-  const key = await digest(
-    JSON.stringify([String(job.id), job.url, info.path, info.expectedSize]),
-  );
+  const id = [String(job.id), job.url, info.path, info.expectedSize];
+  // A later explicit ZIP request must not reuse a set of extracted MP3s.
+  if (job.splitMp3) id.push("mp3-tracks");
+  const key = await digest(JSON.stringify(id));
   return { ...info, key };
 }
 async function tempDirectory(root, key, create = false) {
@@ -217,10 +220,166 @@ function result(receipt, resumedBytes = 0) {
     receiptKey: receipt.key,
   };
 }
+// Each track owns a small receipt. Keep the parent bounded even for books
+// with hundreds of chapters. Never publish an unverified ZIP as a set.
+async function readSplit(root, dir, receipt, signal) {
+  const n = receipt.splitCount;
+  if (!Number.isSafeInteger(n) || n < 1 || n > 65535) return null;
+  let size = 0;
+  const extractedTracks = [];
+  for (let track = 1; track <= n; track++) {
+    stop(signal);
+    const sub = await dir
+      .getDirectoryHandle("track-" + track)
+      .catch((error) => {
+        if (!missing(error)) throw error;
+      });
+    const saved = await readReceipt(sub, receipt.key + ":" + track);
+    if (
+      !saved ||
+      saved.state !== "complete" ||
+      !(await receiptMatches(root, saved, signal))
+    )
+      return null;
+    const row = result(saved);
+    size += row.size;
+    extractedTracks.push(row);
+  }
+  return {
+    complete: true,
+    state: "complete",
+    path: extractedTracks[0].path,
+    size,
+    bytesCommitted: size,
+    totalBytes: size,
+    verifiedSize: size,
+    mime: "audio/mpeg",
+    audioSource: "zip",
+    extractedTracks,
+    tagWarning: extractedTracks.find((t) => t.tagWarning)?.tagWarning,
+    outputFormat: extractedTracks[0].outputFormat,
+    audioNote: "Проверено и сохранено отдельных дорожек: " + n,
+  };
+}
+async function splitDownloadedArchive(
+  job,
+  root,
+  dir,
+  receipt,
+  raw,
+  { signal, onProgress, fetchImpl, database },
+) {
+  const progress = (stage) =>
+    onProgress({ bytesReceived: raw.size, totalBytes: raw.size, stage });
+  const review = await inspectZipTracks(raw, {
+    signal,
+    requireOrder: true,
+    onProgress: ({ bytes, totalBytes }) =>
+      progress(
+        "Проверяем MP3 в ZIP · " + Math.floor((100 * bytes) / totalBytes) + "%",
+      ),
+  });
+  if (!review.useArchive) {
+    // Keep the only source in full if even one chapter cannot be verified.
+    return commit(root, dir, receipt, job.path, signal, 0, {
+      blob: raw,
+      details: {
+        audioSource: "zip",
+        outputFormat: job.format,
+        healthWarning:
+          (review.reason || "Проверка MP3 не пройдена") +
+          ". Исходный ZIP сохранён для проверки.",
+      },
+    });
+  }
+  const { tracks, outputFormat } = review;
+  for (const [i, entry] of tracks.entries()) {
+    stop(signal);
+    const track = i + 1;
+    const sub = await dir.getDirectoryHandle("track-" + track, {
+      create: true,
+    });
+    const key = receipt.key + ":" + track;
+    const saved = await readReceipt(sub, key);
+    progress("Сохраняем MP3 · " + track + " из " + tracks.length);
+    if (
+      saved?.sourceCrc === entry.crc &&
+      saved.totalBytes === entry.size &&
+      ["complete", "committing"].includes(saved.state) &&
+      (await receiptMatches(root, saved, signal))
+    ) {
+      await commit(root, sub, saved, saved.path, signal, entry.size);
+      continue;
+    }
+    // A previously completed chapter may have been renamed or retagged by
+    // the user. Refuse to silently reassign a different file to its key.
+    const known = await database?.get("files", extractedKey(job, track).key);
+    if (known?.presence === "present")
+      throw failure(
+        "CONFLICT",
+        "Одна из дорожек уже была изменена. Проверьте её в разделе «Файлы».",
+      );
+    const handle = await sub.getFileHandle("part.bin", { create: true });
+    const source = { archive: raw, track: entry, outputFormat };
+    const filename = entry.name.split("/").pop();
+    const chapter = fileChapter(job.splitMp3.book, { filename });
+    await stageAudioTrack(source, handle, { signal, onProgress: () => {} });
+    const prepared = await finishAudio(
+      {
+        ...job,
+        format: outputFormat,
+        audio: {
+          ...job.splitMp3,
+          track,
+          total: tracks.length,
+          singleDisc: true,
+          chapter,
+        },
+      },
+      await handle.getFile(),
+      { signal, fetchImpl, source },
+    );
+    if (prepared.details.healthWarning)
+      throw failure("SIZE", prepared.details.healthWarning);
+    prepared.details.filename = filename;
+    await commit(
+      root,
+      sub,
+      {
+        version: VERSION,
+        key,
+        state: "ready",
+        bytesCommitted: entry.size,
+        totalBytes: entry.size,
+        sourceCrc: entry.crc,
+        mime: "audio/mpeg",
+      },
+      prepared.path,
+      signal,
+      0,
+      prepared,
+    );
+  }
+  progress("Сверяем сохранённые MP3");
+  const complete = { ...receipt, splitCount: tracks.length, state: "complete" };
+  const verified = await readSplit(root, dir, complete, signal);
+  if (!verified)
+    throw failure(
+      "SIZE",
+      "Не удалось проверить сохранённые дорожки. Повторите загрузку.",
+    );
+  await saveReceipt(dir, complete);
+  await dir.removeEntry("part.bin").catch(() => {});
+  return verified;
+}
 export async function inspectFolderDownload(job, root) {
   const { key, path } = await identity(job);
   const dir = await tempDirectory(root, key);
   const receipt = await readReceipt(dir, key);
+  if (job.splitMp3 && receipt?.splitCount) {
+    const tracks = await readSplit(root, dir, receipt);
+    if (tracks) return tracks;
+  }
   if (!receipt)
     return {
       bytesCommitted: 0,
@@ -402,6 +561,14 @@ export async function startFolderDownload(
     stop(signal);
     const dir = await tempDirectory(root, info.key, true);
     let receipt = await readReceipt(dir, info.key);
+    if (job.splitMp3 && receipt?.splitCount) {
+      const tracks = await readSplit(root, dir, receipt, signal);
+      if (tracks) {
+        await dir.removeEntry("part.bin").catch(() => {});
+        return tracks;
+      }
+      receipt = null;
+    }
     if (
       receipt &&
       ["complete", "committing"].includes(receipt.state) &&
@@ -428,24 +595,43 @@ export async function startFolderDownload(
     }
     // Archive probes never create a public ZIP or a catalogue/queue row.
     // Reuse durable checkpoints but publish only the selected track.
+    let alternative;
     const finish = async (resumedBytes) => {
       stop(signal);
       const raw = await partFile(dir);
       if (!raw || raw.size !== receipt.totalBytes || !raw.size)
         throw failure("SIZE", "Временный файл неполон");
       if (temporary) return raw;
+      if (job.splitMp3 && job.format === "mp3-zip")
+        return splitDownloadedArchive(job, root, dir, receipt, raw, {
+          signal,
+          onProgress,
+          fetchImpl,
+          database,
+        });
       let prepared;
       if (job.audio) {
         onProgress({
           bytesReceived: raw.size,
           totalBytes: raw.size,
-          stage: "Проверяем теги",
+          stage: "Проверяем аудио и теги",
         });
         prepared = await finishAudio(job, raw, {
           signal,
           fetchImpl,
           source: receipt.audioSource,
+          alternative,
         });
+        // An unverified changed-size response is never eligible for commit,
+        // including after a restart that lost the optional archive.
+        if (receipt.requireRecovery && !prepared.details.recovered) {
+          await dir.removeEntry("part.bin");
+          await dir.removeEntry("receipt.json");
+          throw failure(
+            "SIZE",
+            "Не удалось подтвердить целостность MP3 и восстановить дорожку из ZIP.",
+          );
+        }
       }
       return commit(
         root,
@@ -457,7 +643,8 @@ export async function startFolderDownload(
         prepared,
       );
     };
-    if (receipt.state === "ready" || receipt.state === "committing")
+    const ready = receipt.state === "ready" || receipt.state === "committing";
+    if (ready && (!job.audioCheck || receipt.audioSource?.track))
       return finish(part?.size || 0);
     if (job.audioCheck) {
       const decision = await selectAudioSource(
@@ -479,8 +666,10 @@ export async function startFolderDownload(
         { signal, database, onProgress },
       );
       stop(signal);
-      const { archive, ...details } = decision;
+      const { archive, alternative: fallback, ...details } = decision;
+      alternative = fallback;
       receipt.audioSource = details;
+      if (ready && !decision.track) return finish(part?.size || 0);
       if (decision.track) {
         const handle = await dir.getFileHandle("part.bin", { create: true });
         const size = await stageAudioTrack(decision, handle, {
@@ -585,7 +774,9 @@ export async function startFolderDownload(
               "SIZE",
               "Ответ не похож на полный текст HTML-книги. Проверьте доступные форматы на ЛитРес.",
             );
-          if (!valid)
+          if (!valid && alternative && job.audio)
+            receipt.requireRecovery = true;
+          else if (!valid)
             throw failure(
               "SIZE",
               "Не удалось подтвердить целостность файла. В каталоге " +
@@ -594,7 +785,7 @@ export async function startFolderDownload(
                 file.size +
                 ". Обновите библиотеку и повторите загрузку.",
             );
-          receipt.verifiedSize = file.size;
+          if (valid) receipt.verifiedSize = file.size;
         }
       } catch (error) {
         stop(signal);
@@ -870,7 +1061,7 @@ export async function startFolderDownload(
           received + value.byteLength > receipt.totalBytes
         )
           throw failure("SIZE", "Полученный файл больше ожидаемого размера");
-        for (let i = 0; i < value.byteLength; ) {
+        for (let i = 0; i < value.byteLength;) {
           stop(controller.signal);
           const count = Math.min(
             value.byteLength - i,

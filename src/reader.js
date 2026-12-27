@@ -1,3 +1,4 @@
+import { watchProfiles } from "./portable-client.js";
 import { db } from "./db.js";
 import { getLibraryDirectoryById, resolveFile } from "./local-files.js";
 import { readBook } from "./reader-text.js";
@@ -42,9 +43,9 @@ function settings(update = {}) {
   $("serif").setAttribute("aria-pressed", !preferences.sans);
   if (anchor) jump(anchor);
   if (Object.keys(update).length)
-    db.put("meta", preferences).catch(() =>
-      notice("Не удалось сохранить вид страницы."),
-    );
+    db.put("meta", preferences)
+      .then(() => window.dispatchEvent(new Event("dowlit-ui-change")))
+      .catch(() => notice("Не удалось сохранить вид страницы."));
 }
 function nearest(length, at, target) {
   let lo = 0,
@@ -390,3 +391,5 @@ Object.assign(
 );
 settings();
 open();
+
+watchProfiles();

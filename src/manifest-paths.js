@@ -9,6 +9,28 @@ import {
 } from "./local-files.js";
 
 const limit = 8 * 1024 * 1024;
+// macOS can expose decomposed names for entries saved using composed
+// Unicode. Normalize for comparisons only, never for opening a file.
+export const samePath = (a, b) =>
+  typeof a === "string" &&
+  typeof b === "string" &&
+  a.normalize("NFC") === b.normalize("NFC");
+
+// A normalized collision is ambiguous even for an exact spelling.
+export function pathIndex(rows, getPath = (row) => row.path) {
+  const byName = new Map();
+  for (const row of rows) {
+    const path = getPath(row);
+    if (!path || typeof path !== "string") continue;
+    const name = path.normalize("NFC");
+    byName.set(name, byName.has(name) ? null : row);
+  }
+  return {
+    get: (path) =>
+      typeof path === "string" ? byName.get(path.normalize("NFC")) : undefined,
+  };
+}
+
 const header = "data:application/json;base64,";
 const decode = (bytes) =>
   new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -62,7 +84,7 @@ function patchFile(file, record, dir) {
     return false;
   const path = record.localPath;
   if (
-    path.slice(0, path.lastIndexOf("/")) !== dir + "/" + format ||
+    !samePath(path.slice(0, path.lastIndexOf("/")), dir + "/" + format) ||
     fileExtension(path) !== fileExtension(file.filename)
   )
     return false;
@@ -75,6 +97,79 @@ function patchFile(file, record, dir) {
     record.chapter.length <= 1024
   )
     file.chapter = record.chapter;
+  return true;
+}
+
+// An edition supplied only as ZIP has no individual MP3 rows in its
+// original manifest. Add the complete verified set, or nothing. Records
+// from ordinary ZIP removal reference existing tracks and don't qualify.
+function patchArchive(files, source, records, dir) {
+  const archiveKey = source.fileKey;
+  const keys = source.optimizedTo;
+  const parents = files.filter((file) => file?.key === archiveKey);
+  const parent = parents[0];
+  if (
+    parents.length !== 1 ||
+    parent.fragment ||
+    parent.format !== "mp3-zip" ||
+    !pathOK(parent.path) ||
+    !samePath(parent.path, source.localPath) ||
+    !parent.path.normalize().startsWith(dir.normalize() + "/") ||
+    (source.expectedSize &&
+      parent.size &&
+      +source.expectedSize !== +parent.size) ||
+    new Set(keys).size !== keys.length
+  )
+    return false;
+  const occupied = new Set();
+  const reserved = new Set();
+  for (const f of files) {
+    if (f?.archiveKey === archiveKey) continue;
+    reserved.add(f?.key);
+    if (!f?.fragment && pathOK(f?.path))
+      occupied.add(f.path.normalize().toLowerCase());
+  }
+  const children = [];
+  for (const key of keys) {
+    const r = records.get(key);
+    if (
+      !r ||
+      r.archiveKey !== archiveKey ||
+      reserved.has(key) ||
+      !Number.isSafeInteger(r.track) ||
+      r.track < 1 ||
+      r.track > keys.length ||
+      r.total !== keys.length ||
+      children[r.track - 1] ||
+      !/^mp3-(?:\d+|vbr)$/.test(r.format) ||
+      r.outputFormat !== r.format ||
+      !pathOK(r.filename) ||
+      r.filename.includes("/") ||
+      !/\.mp3$/i.test(r.filename)
+    )
+      return false;
+    const file = {
+      key,
+      archiveKey,
+      kind: "audio",
+      format: r.format,
+      filename: r.filename,
+      track: r.track,
+      total: r.total,
+      bitrate: r.bitrate,
+      size: r.localSize,
+      fragment: false,
+    };
+    if (!patchFile(file, r, dir)) return false;
+    const name = file.path.normalize().toLowerCase();
+    if (occupied.has(name)) return false;
+    occupied.add(name);
+    children[r.track - 1] = file;
+  }
+  if (!children.every((child) => child.format === children[0].format))
+    return false;
+  const retained = files.filter((f) => f?.archiveKey !== archiveKey);
+  files.splice(0, files.length, ...retained, ...children);
   return true;
 }
 
@@ -92,7 +187,7 @@ export async function readOwnedManifest(database, meta, snapshot) {
     owner.accountId !== accountId ||
     String(owner.bookId) !== String(bookId) ||
     owner.folderRootId !== folderRootId ||
-    owner.path !== meta.localPath ||
+    !samePath(owner.path, meta.localPath) ||
     owner.downloadId !== meta.downloadId
   )
     return false;
@@ -125,7 +220,7 @@ export async function recordManifestWrite(database, meta, handle, output) {
     return false;
   const latest = await database.get("files", meta.key);
   if (
-    latest?.localPath !== path ||
+    !samePath(latest?.localPath, path) ||
     latest.localRootId !== folderRootId ||
     latest.downloadId !== meta.downloadId
   )
@@ -156,16 +251,29 @@ export async function updateManifestPaths(job, root, database) {
   const prefix = accountId + ":" + bookId + ":";
   return withLibraryLock(root, async () => {
     const records = new Map();
+    const archives = new Map();
     for (const record of await database.prefix("files", prefix)) {
       if (
         record.accountId !== accountId ||
         String(record.bookId) !== String(bookId) ||
         record.localRootId !== folderRootId ||
         record.state !== "completed" ||
-        record.presence !== "present" ||
         !record.fileKey
       )
         continue;
+      if (record.presence !== "present") {
+        if (
+          record.presence === "missing" &&
+          record.format === "mp3-zip" &&
+          Array.isArray(record.optimizedTo) &&
+          record.optimizedTo.length
+        )
+          archives.set(
+            record.fileKey,
+            archives.has(record.fileKey) ? null : record,
+          );
+        continue;
+      }
       records.set(record.fileKey, records.has(record.fileKey) ? null : record);
     }
     const meta = records.get("metadata");
@@ -203,7 +311,21 @@ export async function updateManifestPaths(job, root, database) {
       return false;
     let matched = false;
     for (const file of manifest.files) {
-      if (file?.key && patchFile(file, records.get(file.key), dir))
+      const record = records.get(file?.key);
+      if (
+        file?.key &&
+        !file.archiveKey &&
+        !record?.archiveKey &&
+        patchFile(file, record, dir)
+      )
+        matched = true;
+    }
+    for (const source of archives.values()) {
+      if (
+        source &&
+        !records.has(source.fileKey) &&
+        patchArchive(manifest.files, source, records, dir)
+      )
         matched = true;
     }
     if (!matched) return false;

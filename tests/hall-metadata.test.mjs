@@ -53,6 +53,8 @@ test("Dowlit book.json, multiple authors and series, album folders and stable ID
     [source[1], source[0]],
   );
   assert.equal(books.text[0].file, source[2]);
+  assert.equal(books.text[0].reader, "");
+  assert.equal(books.audio[0].reader, "Чтец");
   assert.equal(bare.audio[0].title, "Книга");
 });
 
@@ -138,6 +140,7 @@ test("MP3 ID3v2.4 multi-value album artist, series, and chapter", async () => {
   } = await scanFiles([file("Глава.mp3", id3)]);
   assert.deepEqual(book.authors, ["Анна Ночь", "Иван День"]);
   assert.equal(book.author, "Анна Ночь, Иван День");
+  assert.equal(book.reader, "Чтец");
   assert.equal(book.title, "Летний день");
   assert.equal(book.tracks[0].title, "Вступление");
   assert.equal(book.series, "Времена года");
@@ -152,6 +155,102 @@ test("external metadata reader fallback", async () => {
   assert.deepEqual(book.authors, ["Анна Река"]);
   assert.equal(book.title, "Утро");
   assert.deepEqual(book.seriesNames, ["Дни"]);
+});
+
+test("loose books with the same basename keep all document variants and per-file IDs", async () => {
+  const path = "Полка/Анна Снег — Море.";
+  const files = ["fb2", "epub", "a4.pdf", "a6.pdf", "ios.epub"].map((ext) =>
+    file(path + ext),
+  );
+  const { text } = await scanFiles([
+    ...files,
+    file("Другая/Анна Снег — Море.pdf"),
+    file("Полка/Анна Снег — Море. Том 2.pdf"),
+  ]);
+  assert.equal(text.length, 3);
+  const book = text.find((b) => b.variants.length > 1);
+  assert.equal(book.author, "Анна Снег");
+  assert.equal(book.title, "Море");
+  assert.equal(book.format, "EPUB");
+  assert.deepEqual(
+    book.variants.map((v) => v.format),
+    ["EPUB", "EPUB · iOS", "FB2", "PDF · A4", "PDF · A6"],
+  );
+  for (const source of files) {
+    const {
+      text: [single],
+    } = await scanFiles([source]);
+    assert.equal(book.variants.find((v) => v.file === source).id, single.id);
+  }
+});
+
+test("loose files with conflicting authors, titles or narrators stay separate", async () => {
+  const { text, audio } = await scanFiles(
+    [
+      file("Полка/Отчёт.epub"),
+      file("Полка/Отчёт.pdf"),
+      file("Полка/Книга.epub"),
+      file("Полка/Книга.fb2"),
+      file("Полка/Море.m4b"),
+      file("Полка/Море.mp3"),
+    ],
+    async (source) => ({
+      fields: source.name.startsWith("Отчёт")
+        ? { title: source.name.endsWith("pdf") ? "Первый" : "Второй" }
+        : source.name.startsWith("Книга")
+          ? { author: source.name.endsWith("fb2") ? "Иван" : "Нина" }
+          : { narrators: [source.name.endsWith("mp3") ? "Анна" : "Михаил"] },
+    }),
+  );
+  assert.equal(text.length, 4);
+  assert.equal(audio.length, 2);
+  assert.deepEqual(audio.map((b) => b.reader).sort(), ["Анна", "Михаил"]);
+  assert([...text, ...audio].every((b) => b.variants.length === 1));
+});
+
+test("matching local audio tracks form separate playlists by format", async () => {
+  const { audio } = await scanFiles([
+    file("Полка/._Море.m4a"),
+    file("Полка/__MACOSX/Снег.m4b"),
+    file("Полка/$RECYCLE.BIN/01.mp3"),
+    file("Полка/Книга/._001.mp3"),
+    file("Полка/Море.m4a"),
+    file("Полка/Море.m4b"),
+    file("Полка/Море.mp3"),
+    file("Полка/Снег.m4b"),
+    file("Полка/Снег.mp3"),
+    file("Полка/Книга/Книга.m4a"),
+    file("Полка/Книга/Книга.m4b"),
+    file("Полка/Книга/002.mp3"),
+    file("Полка/Книга/001.mp3"),
+    file("Полка/Дорога/001.mp3"),
+    file("Полка/Дорога/002.m4a"),
+    file("Полка/Дорога/002.mp3"),
+    file("Полка/Дорога/001.m4a"),
+  ]);
+  assert.equal(audio.length, 4);
+  const formats = (title) =>
+    audio
+      .find((b) => b.title === title)
+      .variants.map((v) => [v.format, v.tracks.map((t) => t.src.name)]);
+  assert.deepEqual(formats("Море"), [
+    ["MP3", ["Море.mp3"]],
+    ["M4B", ["Море.m4b"]],
+    ["M4A", ["Море.m4a"]],
+  ]);
+  assert.deepEqual(formats("Снег"), [
+    ["MP3", ["Снег.mp3"]],
+    ["M4B", ["Снег.m4b"]],
+  ]);
+  assert.deepEqual(formats("Книга"), [
+    ["MP3", ["001.mp3", "002.mp3"]],
+    ["M4B", ["Книга.m4b"]],
+    ["M4A", ["Книга.m4a"]],
+  ]);
+  assert.deepEqual(formats("Дорога"), [
+    ["MP3", ["001.mp3", "002.mp3"]],
+    ["M4A", ["001.m4a", "002.m4a"]],
+  ]);
 });
 
 test("one card per backup and medium, no duplicated MP3 tracks across variants", async () => {
@@ -177,18 +276,18 @@ test("one card per backup and medium, no duplicated MP3 tracks across variants",
   assert.equal(book.id, book.variants[0].id);
   assert.deepEqual(
     book.variants.map((v) => v.format),
-    ["M4B", "MP3 · 128 кбит/с", "MP3 · 64 кбит/с"],
-  );
-  assert.deepEqual(
-    book.tracks.map((t) => t.src),
-    [main],
-  );
-  assert.deepEqual(
-    book.variants[1].tracks.map((t) => t.src),
-    mp3,
+    ["MP3 · 128 кбит/с", "MP3 · 64 кбит/с", "M4B"],
   );
   assert.deepEqual(
     book.variants[2].tracks.map((t) => t.src),
+    [main],
+  );
+  assert.deepEqual(
+    book.tracks.map((t) => t.src),
+    mp3,
+  );
+  assert.deepEqual(
+    book.variants[1].tracks.map((t) => t.src),
     [low],
   );
   assert.equal(new Set(book.variants.map((v) => v.id)).size, 3);
@@ -196,7 +295,7 @@ test("one card per backup and medium, no duplicated MP3 tracks across variants",
   const {
     audio: [onlyMP3],
   } = await scanFiles([meta, low, ...mp3]);
-  assert.equal(onlyMP3.id, book.variants[1].id);
+  assert.equal(onlyMP3.id, book.variants[0].id);
   assert.equal(onlyMP3.format, "MP3 · 128 кбит/с");
   assert.equal(text[0].file, epub);
   assert.deepEqual(
@@ -241,15 +340,15 @@ test("a complete M4B and numbered MP3 chapters matching the folder are alternati
   } = await scanFiles(parts);
   assert.deepEqual(
     book.variants.map((v) => v.format),
-    ["M4B", "MP3"],
+    ["MP3", "M4B"],
   );
-  assert.deepEqual(
-    book.tracks.map((t) => t.src),
-    [main],
-  );
-  assert.equal(book.variants[1].id, original.id);
   assert.deepEqual(
     book.variants[1].tracks.map((t) => t.src),
+    [main],
+  );
+  assert.equal(book.variants[0].id, original.id);
+  assert.deepEqual(
+    book.tracks.map((t) => t.src),
     parts,
   );
   const {
@@ -273,7 +372,7 @@ test("archive extraction folders and loose exact title matches use the backup ID
   assert.equal(audio.length, 1);
   assert.deepEqual(
     audio[0].variants.map((v) => v.format),
-    ["M4B", "MP3 · из ZIP"],
+    ["MP3 · из ZIP", "M4B"],
   );
   assert.equal(text.length, 2);
   assert.deepEqual(

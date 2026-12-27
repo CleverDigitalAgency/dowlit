@@ -19,6 +19,7 @@ const filename = (job) =>
     .pop() || "Файл";
 function statusOf(s) {
   if (s.onlyRestricted) return "restricted";
+  if (s.onlyRestored) return "restored";
   if (s.completed === s.total) return "completed";
   if (s.transferring.some((j) => j.status === "downloading"))
     return "downloading";
@@ -62,14 +63,16 @@ export function createDownloadCards({
     const line = node("div", "job-top-line");
     const status = statusOf(s);
     const label =
-      labels[status] +
+      (status === "completed" && s.review
+        ? "Проверьте аудио"
+        : labels[status]) +
       (s.failed && status !== "failed" ? " · ошибок " + s.failed : "") +
       (s.restricted && !s.onlyRestricted
         ? " · только на ЛитРес " + s.restricted
         : "");
     line.append(node("span", "job-status " + status, label));
     box.append(line);
-    if (s.onlyRestricted) return box;
+    if (s.onlyRestricted || s.onlyRestored) return box;
     const value =
       s.unknown && s.total === 1 && !s.completed ? "…" : s.percent + "%";
     line.append(node("strong", "", value));
@@ -136,7 +139,9 @@ export function createDownloadCards({
     const row = node("div", "job-actions");
     const single = jobs.length === 1 ? jobs[0] : null;
     const visible = jobs.filter(
-      (job) => job.status !== "restricted" && matchesJob(job, filter),
+      (job) =>
+        !["restricted", "restored"].includes(job.status) &&
+        matchesJob(job, filter),
     );
     if (!visible.length) return row;
     function add(action, label, glyph, invoke) {
@@ -200,7 +205,23 @@ export function createDownloadCards({
     return row;
   }
 
+  function healthIssues(host, jobs) {
+    const warnings = jobs.filter((j) => j.healthWarning);
+    if (!warnings.length) return;
+    const first = warnings[0];
+    host.append(
+      node(
+        "div",
+        "job-error",
+        filename(first) +
+          " · " +
+          first.healthWarning +
+          (warnings.length > 1 ? " · ещё " + (warnings.length - 1) : ""),
+      ),
+    );
+  }
   function issues(host, jobs) {
+    healthIssues(host, jobs);
     const errors = jobs.filter((j) => j.status === "failed" && j.error);
     if (errors.length) {
       const first = errors[0];
@@ -246,6 +267,7 @@ export function createDownloadCards({
     const first = jobs.findIndex(
       (j) =>
         j.status === "failed" ||
+        j.healthWarning ||
         j.status === "downloading" ||
         j.status === "cancelled",
     );
@@ -257,7 +279,8 @@ export function createDownloadCards({
     const byId = new Map(jobs.map((j) => [j.id, j]));
     select.onchange = () => {
       const job = byId.get(pickerIds[select.selectedIndex]);
-      if (!job || job.status === "restricted") return picker.close();
+      if (!job || job.status === "restricted" || job.status === "restored")
+        return picker.close();
       const body = picker.querySelector(".job-picked");
       const summary = summarizeJobs([job]);
       body.replaceChildren(
@@ -293,10 +316,16 @@ export function createDownloadCards({
     const info = node("div", "job-tracks");
     const top = node("div", "job-format-name");
     top.append(node("strong", "", label));
-    if (s.onlyRestricted) {
+    if (s.onlyRestricted || s.onlyRestored) {
       info.append(
         top,
-        node("div", "job-destination", "Скачивание файла недоступно"),
+        node(
+          "div",
+          "job-destination",
+          s.onlyRestored
+            ? "Ранее выбранный формат. Проверьте доступные файлы заново."
+            : "Скачивание файла недоступно",
+        ),
       );
       row.append(info, meter(s, label));
       return row;
@@ -335,7 +364,8 @@ export function createDownloadCards({
       [folder, size(s)].filter(Boolean).join(" · "),
     );
     info.append(dest);
-    const checked = jobs.find((j) => j.audioNote);
+    const checked =
+      jobs.find((j) => j.recovered) || jobs.find((j) => j.audioNote);
     if (checked)
       info.append(
         node(
@@ -386,7 +416,9 @@ export function createDownloadCards({
       node(
         "span",
         "job-type-count",
-        s.onlyRestricted ? labels.restricted : s.completed + " из " + s.total,
+        s.onlyRestricted || s.onlyRestored
+          ? labels[statusOf(s)]
+          : s.completed + " из " + s.total,
       ),
     );
     if (s.failed) body.append(node("span", "job-error", "Ошибок " + s.failed));
@@ -431,16 +463,28 @@ export function createDownloadCards({
         "job-meta",
         (s.onlyRestricted
           ? [kinds, "Скачивание файла недоступно"]
-          : [kinds, s.completed + " из " + s.total, size(s)]
+          : s.onlyRestored
+            ? [kinds, "Выберите формат для скачивания"]
+            : [kinds, s.completed + " из " + s.total, size(s)]
         )
           .filter(Boolean)
           .join(" · "),
       ),
     );
     if (jobs.length === 1 && !s.onlyRestricted) issues(body, jobs);
+    else healthIssues(body, jobs);
     trigger.append(body);
     const controls = actions(jobs, title, filter);
-    if (s.onlyRestricted) {
+    if (s.onlyRestored) {
+      const download = button(
+        "Скачать",
+        null,
+        "download",
+        "button button-small button-outline",
+      );
+      download.dataset.previewId = group.id;
+      controls.append(download);
+    } else if (s.onlyRestricted) {
       const link = bookLink(group, "button button-small button-outline");
       if (link) {
         link.textContent = "Открыть ↗";

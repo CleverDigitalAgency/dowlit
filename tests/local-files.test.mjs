@@ -162,6 +162,35 @@ test("scanner inherits book metadata, skips internal/partial files and reads no 
   assert.equal(await resolveFile(root, rows[0].path), rows[0].handle);
 });
 
+test("scanner skips AppleDouble and OS folders before opening or counting their files", async () => {
+  const root = new MemoryDirectoryHandle();
+  for (const name of [
+    "._01.mp3",
+    "._Этюд.m4b",
+    "._Книга.epub",
+    "._fb2.zip",
+    "._Море/01.mp3",
+    ".DS_Store",
+    ".AppleDouble/01.mp3",
+    "__MACOSX/01.mp3",
+    ".Trashes/501/01.mp3",
+    ".Spotlight-V100/01.mp3",
+    "Thumbs.db",
+    "Desktop.ini",
+    "$RECYCLE.BIN/x.mp3",
+    "System Volume Information/test.epub",
+  ]) {
+    const handle = await seed(root, name, "metadata");
+    handle.getFile = async () => assert.fail("opened " + name);
+  }
+  await seed(root, "01.mp3", "real track");
+  await seed(root, "A._B.epub", "real book");
+  const before = await paths(root);
+  const rows = await scanDirectory(root, { maxFiles: 2, maxDepth: 0 });
+  assert.deepEqual(rows.map((f) => f.path).sort(), ["01.mp3", "A._B.epub"]);
+  assert.deepEqual(await paths(root), before);
+});
+
 test("scanner bounds recursion and supports cancellation", async () => {
   const root = new MemoryDirectoryHandle();
   await seed(root, "a/b/c.mp3", "x");

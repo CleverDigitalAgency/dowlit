@@ -1,6 +1,10 @@
 import { db } from "./db.js";
 import { readMetadata } from "./metadata.js";
-import { resolveFile, validateRelativePath } from "./local-files.js";
+import {
+  isLibrarySystemPath,
+  resolveFile,
+  validateRelativePath,
+} from "./local-files.js";
 
 const collator = new Intl.Collator("ru", {
   numeric: true,
@@ -297,6 +301,40 @@ function editionsOf(files, rootName, links, rows) {
   });
 }
 
+// The player and SQLite can open a cached edition before the first rescan
+// after an upgrade. Keep real missing tracks, but hide old system entries.
+export function playableEdition(item) {
+  const tracks = item.tracks.filter((t) => !isLibrarySystemPath(t.path));
+  if (!tracks.length) return null;
+  const edition = { ...item, tracks };
+  if (tracks.length !== item.tracks.length)
+    edition.systemTracks = new Map(
+      item.tracks
+        .filter((t) => isLibrarySystemPath(t.path))
+        .map((t) => [t.id, t.path]),
+    );
+  if (item.missingTracks)
+    edition.missingTracks = item.missingTracks.filter(
+      (t) => !isLibrarySystemPath(t.name),
+    );
+  return edition;
+}
+
+// Recover only a known system-file playhead. An unrelated missing chapter
+// must retain its original position so the user can reconnect the file.
+export function playableProgress(
+  edition,
+  state,
+  systemTracks = edition.systemTracks,
+) {
+  const path = systemTracks?.get(state?.trackId);
+  if (!path) return state;
+  const original = path.replace(/(^|\/)\._([^/]+)$/, "$1$2");
+  const track =
+    edition.tracks.find((t) => t.path === original) || edition.tracks[0];
+  return { ...state, trackId: track.id, position: 0 };
+}
+
 // Rows must come from a complete scan. Browser handles, account IDs, absolute
 // paths, and download URLs are deliberately not retained in the snapshot.
 export async function buildIndex(
@@ -311,6 +349,12 @@ export async function buildIndex(
     known = new Map(),
   } = {},
 ) {
+  // Before this filter existed, portable catalogs and Chrome caches could
+  // both supply AppleDouble files as tracks or as missing-file candidates.
+  rows = rows.filter((f) => !isLibrarySystemPath(f.path));
+  previous = previous.filter((f) => !isLibrarySystemPath(f.path));
+  known = new Map([...known].filter(([, f]) => !isLibrarySystemPath(f.path)));
+  saved = saved.filter((f) => !isLibrarySystemPath(f.localPath));
   // A completed batch can change tags (and therefore both size and hash)
   // while moving a track. Apply the explicit mapping *after* indexing old
   // paths: even a scan between the write and its acknowledgement may have

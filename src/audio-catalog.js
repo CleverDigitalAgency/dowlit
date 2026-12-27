@@ -1,10 +1,16 @@
 import { db } from "./db.js";
 import {
   getLibraryDirectoryById,
+  isLibrarySystemPath,
   resolveFile,
   withLibraryLock,
 } from "./local-files.js";
-import { buildIndex, regroupIndex } from "./audio-index.js";
+import {
+  buildIndex,
+  playableEdition,
+  playableProgress,
+  regroupIndex,
+} from "./audio-index.js";
 import { applyBookInfo } from "./book-info.js";
 import { normalizeProgress } from "./player-state.js";
 import {
@@ -21,7 +27,23 @@ import {
 const indexKey = (root) => "audio-index:" + root;
 const configKey = (root) => "audio-config:" + root;
 const progressKey = (root, id = "") => "progress:" + root + ":" + id;
-const defaults = () => ({ portable: false, history: false });
+// Through 1.9.0 every scan persisted false/false, even when nobody had
+// opened the preferences. A catalog revision survives a later opt-out.
+// Mark newer choices so an explicit opt-out before the first write sticks.
+function needsDefaults(config) {
+  return (
+    !config?.options ||
+    (!config.portabilityVersion &&
+      !config.revision &&
+      config.options.portable === false &&
+      config.options.history === false)
+  );
+}
+export function catalogOptions(config, profile) {
+  if (needsDefaults(config))
+    return { portable: true, history: profile?.history !== false };
+  return { ...config.options };
+}
 const prefix = (key) => db.prefix("meta", key);
 const get = (key) => db.get("meta", key);
 const put = (record) => db.put("meta", record);
@@ -46,26 +68,43 @@ const warning = (error) =>
 const conflictMessage =
   "На другом устройстве сохранена другая позиция. Выберите место продолжения в плеере.";
 
-function status(config) {
-  const options = config?.options || defaults();
-  const blocked = options.portable && config.blocked;
+function status(config, profile) {
+  const options = catalogOptions(config, profile);
+  const blocked = options.portable && config?.blocked;
   return {
     options,
+    needsScan: needsDefaults(config) || !!config?.pendingImport,
     blocked: !!blocked,
     warning: blocked ? warning(new Error(blocked)) : undefined,
   };
 }
 export async function getCatalogStatus(rootId) {
-  return status(await get(configKey(rootId)));
+  const config = await get(configKey(rootId));
+  return status(config, !config && (await get("profile:" + rootId)));
 }
 export async function getCatalogOptions(rootId) {
   return (await getCatalogStatus(rootId)).options;
 }
 
+// The cabinet may close after the index is published but before the last
+// book has been restored. A newer scan owns a different completion token.
+export async function finishCatalogImport(rootId, token) {
+  return registry(() =>
+    write(rootId, async () => {
+      const config = await get(configKey(rootId));
+      if (!token || config?.pendingImport !== token) return;
+      delete config.pendingImport;
+      await put(config);
+    }),
+  );
+}
+
 function attach(edition, record) {
-  edition.conflicts = (record?.alternatives || []).map((row) => row.state);
+  edition.conflicts = (record?.alternatives || []).map((row) =>
+    playableProgress(edition, row.state),
+  );
   edition.clock = record?.clock;
-  return record?.state || null;
+  return playableProgress(edition, record?.state) || null;
 }
 export async function getProgress(edition) {
   edition.progress = attach(
@@ -87,11 +126,10 @@ export async function listEditions({ rootId } = {}) {
   const result = [];
   for (const index of indexes) {
     for (const item of index.editions) {
-      const edition = {
-        ...item,
-        rootId: index.rootId,
-        rootName: index.rootName,
-      };
+      const edition = playableEdition(item);
+      if (!edition) continue;
+      edition.rootId = index.rootId;
+      edition.rootName = index.rootName;
       edition.progress = attach(
         edition,
         records.get(progressKey(index.rootId, edition.id)),
@@ -286,9 +324,25 @@ export async function regroupAudio(rootId, selected, options) {
 }
 const snapshot = ({ clock, state, history }) => ({ clock, state, history });
 
-// Opt-in affects both reading and writing. A user's private sessions survive
+// A portable catalog loses the old sidecar paths on its first clean scan.
+// Publish a corrected playhead using the ordinary position sync protocol
+// while that mapping is still available, so a fresh profile can resume.
+async function repairPlayhead(config, edition, record, systemTracks) {
+  const state = playableProgress(edition, record?.state, systemTracks);
+  if (state === record?.state) return record;
+  const corrected = {
+    ...record,
+    state,
+    dirty: true,
+    clock: tick(config.device, record.clock),
+  };
+  await put(corrected);
+  return corrected;
+}
+
+// The history setting affects both reading and writing. Private sessions survive
 // import of another device's public position in the same book.
-async function syncPosition(root, config, edition, local) {
+async function syncPosition(root, config, edition, local, systemTracks) {
   const share = config.options.history;
   const incoming = await readPositions(root, config.libraryId, edition);
   if (!local && !incoming.length) return null;
@@ -321,12 +375,18 @@ async function syncPosition(root, config, edition, local) {
     key: progressKey(config.rootId, edition.id),
     dirty: !!(local?.dirty && main.clock === local.clock),
   };
+  record = await repairPlayhead(config, edition, record, systemTracks);
   if (!alternatives.length) {
     if (
       !record.dirty &&
       !record.history &&
       share &&
-      local?.state.history?.length
+      (local?.state.history?.length ||
+        local?.state.completedAt ||
+        local?.state.completions?.length ||
+        Object.values(local?.state.coverage || {}).some(
+          (ranges) => ranges?.length,
+        ))
     ) {
       record.clock = tick(config.device, record.clock);
       record.dirty = true;
@@ -408,7 +468,7 @@ export async function saveProgress(
 export async function indexLibrary(
   rootId,
   rows,
-  { options, renames, signal } = {},
+  { options, renames, signal, importToken } = {},
 ) {
   return registry(() =>
     lock("dowlit-index:" + rootId, async () => {
@@ -416,7 +476,12 @@ export async function indexLibrary(
       if (!root) throw new Error("Сначала подключите папку библиотеки.");
       const cached = await get(indexKey(rootId));
       const existing = await get(configKey(rootId));
-      options = options || existing?.options || defaults();
+      // A profile can be restored before the first scan. Keep validating
+      // its identity until a catalog revision has been committed, including
+      // retries after a failed scan or a disconnected drive.
+      const profile = !existing?.revision && (await get("profile:" + rootId));
+      const previous = catalogOptions(existing, profile);
+      options ||= previous;
       options = {
         portable: !!options.portable,
         history: !!options.portable && !!options.history,
@@ -425,23 +490,30 @@ export async function indexLibrary(
         key: configKey(rootId),
         rootId,
         options,
+        portabilityVersion: 1,
         device: existing?.device || crypto.randomUUID(),
-        libraryId: existing?.libraryId || crypto.randomUUID(),
+        libraryId:
+          profile?.libraryId || existing?.libraryId || crypto.randomUUID(),
         revision: existing?.revision,
         scannedAt: Date.now(),
       };
       // Honor revocation before any expensive file access.
       if (
         existing &&
-        ((!options.portable && existing.options.portable) ||
-          (!options.history && existing.options.history))
+        ((!options.portable && previous.portable) ||
+          (!options.history && previous.history))
       )
-        await write(rootId, () => put({ ...existing, options }));
+        await write(rootId, () =>
+          put({ ...existing, options, portabilityVersion: 1 }),
+        );
       let disk;
       if (options.portable) {
         try {
           disk = await readCatalog(root);
-          if (config.revision && disk?.libraryId !== config.libraryId)
+          if (
+            (config.revision || (profile?.libraryId && disk)) &&
+            disk?.libraryId !== config.libraryId
+          )
             throw new Error(
               "Файл каталога был удалён или заменён. Проверьте подключённую папку.",
             );
@@ -464,8 +536,14 @@ export async function indexLibrary(
             if (track.localId && byId.has(track.id))
               known.set(track.localId, byId.get(track.id));
       }
+      const priorFiles = [...(source?.absent || []), ...(source?.files || [])];
+      const systemTracks = new Map(
+        priorFiles
+          .filter((f) => f.trackId && isLibrarySystemPath(f.path))
+          .map((f) => [f.trackId, f.path]),
+      );
       const index = await buildIndex(root, rows, {
-        previous: [...(source?.absent || []), ...(source?.files || [])],
+        previous: priorFiles,
         known,
         trustCache: !fromDisk,
         saved,
@@ -486,21 +564,35 @@ export async function indexLibrary(
           config.blocked = error.message;
         }
       }
+      if (
+        importToken &&
+        options.portable &&
+        !config.blocked &&
+        (!existing?.revision ||
+          existing.pendingImport ||
+          !existing.options?.portable ||
+          previous.history !== options.history ||
+          fromDisk)
+      )
+        config.pendingImport = importToken;
       await write(rootId, () =>
         db.putMany("meta", [
           config,
           { key: indexKey(rootId), rootId, rootName: root.name, ...index },
         ]),
       );
-      if (!config.blocked && options.portable) {
+      const sync = !config.blocked && options.portable;
+      if (sync || systemTracks.size) {
         for (const edition of index.editions) {
           signal?.throwIfAborted();
           try {
             const record = await write(rootId, async () => {
               const local = await get(progressKey(rootId, edition.id));
-              return syncPosition(root, config, edition, local);
+              return sync
+                ? syncPosition(root, config, edition, local, systemTracks)
+                : repairPlayhead(config, edition, local, systemTracks);
             });
-            if (record?.alternatives.length) problem ||= conflictMessage;
+            if (record?.alternatives?.length) problem ||= conflictMessage;
           } catch (error) {
             problem = warning(error);
           }

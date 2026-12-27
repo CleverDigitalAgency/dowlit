@@ -202,6 +202,9 @@ export async function openImport({ rootId, root, rows, drop, onDone }) {
       validateFilingMask(rule());
       const data = { mask: rule(), auto: auto.checked };
       localStorage.setItem(preferenceKey(rootId), JSON.stringify(data));
+      window.dispatchEvent(
+        new CustomEvent("dowlit-ui-change", { detail: rootId }),
+      );
       Object.assign(saved, data);
       preferences();
       get("saved").textContent = "Правило сохранено для этой папки";

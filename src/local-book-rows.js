@@ -44,6 +44,7 @@ export function renderBookRows({
   renderRow,
   renderSelection,
   edit,
+  optimize,
   send,
   displayError,
   revealMatches,
@@ -124,7 +125,13 @@ export function renderBookRows({
     );
     const device = action("local-book-send", "На устройство", "send", send);
     const full = element("span", "local-book-scope", "Вся книга");
-    actions.append(full, editor, device);
+    const check = action(
+      "local-book-optimize",
+      "Оптимизировать",
+      "sparkles",
+      optimize,
+    );
+    actions.append(full, check, editor, device);
     head.append(selection, toggle, actions);
     section.append(head, body);
     fragment.append(section);
@@ -165,7 +172,11 @@ export function renderBookRows({
       caption.textContent = n
         ? "Выбрано " + n + " из " + members.length
         : formatBytes(book.size);
-      editor.disabled = device.disabled = selection.disabled = busy;
+      check.disabled =
+        editor.disabled =
+        device.disabled =
+        selection.disabled =
+          busy;
     });
     disclosure();
   }

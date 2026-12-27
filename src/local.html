@@ -8,6 +8,7 @@
     <title>dowlit — на компьютере</title>
     <link rel="stylesheet" href="library.css" />
     <link rel="stylesheet" href="local.css" />
+    <link rel="stylesheet" href="optimizer.css" />
     <link rel="stylesheet" href="local-device.css" />
     <link rel="stylesheet" href="theme.css" />
     <link rel="stylesheet" href="folder-address.css" />
@@ -22,13 +23,13 @@
         <a
           class="brand"
           href="cabinet.html"
-          aria-label="Открыть кабинет"
-          title="Открыть кабинет"
+          aria-label="Открыть библиотеку"
+          title="Открыть библиотеку"
         >
           <span class="brand-mark" aria-hidden="true">d<span>↓</span></span>
           <span class="brand-name">dowlit</span>
           <span class="version" id="app-version" title="Версия расширения"
-            >1.8.3</span
+            >1.11.0</span
           >
         </a>
         <nav>
@@ -162,6 +163,14 @@
               </div>
               <div class="layout-actions">
                 <button
+                  id="optimize-library"
+                  class="button button-primary"
+                  data-action="optimize"
+                >
+                  <span data-icon="sparkles"></span
+                  ><span id="optimize-label">Оптимизировать</span>
+                </button>
+                <button
                   type="button"
                   class="button button-outline"
                   id="import-originals"
@@ -187,7 +196,7 @@
               </summary>
               <label
                 ><input type="checkbox" id="portable-enabled" />Сохранять
-                каталог, позиции и закладки в папке</label
+                каталог, настройки, очередь, позиции и закладки в папке</label
               >
               <label
                 ><input type="checkbox" id="portable-history" />Переносить и
@@ -195,7 +204,7 @@
               >
               <p>
                 Для переноса скопируйте книги вместе со скрытой папкой
-                <code>.dowlit</code>. На другом компьютере включите те же опции.
+                <code>.dowlit</code>. После переустановки просто выберите эту папку.
                 Люди с доступом к папке смогут прочитать сохранённые данные.
                 Отключение переноса не удаляет старые файлы.
               </p>
@@ -393,6 +402,146 @@
         </main>
       </div>
     </div>
+    <dialog id="optimizer-dialog" aria-labelledby="opt-title">
+      <header>
+        <div>
+          <div class="eyebrow" id="opt-folder"></div>
+          <h2 id="opt-title">Оптимизация библиотеки</h2>
+        </div>
+        <button
+          id="opt-close"
+          aria-label="Закрыть"
+          class="button button-small button-outline"
+        >
+          <span data-icon="x"></span>
+        </button>
+      </header>
+      <section class="opt-scroll">
+        <div id="opt-busy" role="status">
+          <strong id="opt-status"></strong>
+          <progress id="opt-progress" max="1"></progress>
+          <div id="opt-current"></div>
+        </div>
+        <div id="opt-pending" hidden>
+          <h3>Остался незавершённый план</h3>
+          <p id="opt-pending-stats"></p>
+          <p>
+            Продолжение относится ко всему предыдущему плану в этой папке,
+            независимо от текущего выделения. Готовые книги повторно
+            обрабатывать не будем.
+          </p>
+          <p>
+            Чтобы проверить библиотеку заново, сбросьте оставшиеся задачи. Уже
+            сделанные изменения и резервные копии сохранятся.
+          </p>
+        </div>
+        <div id="opt-review" hidden>
+          <div class="opt-stats">
+            <div><b id="opt-count"></b>книг проверено</div>
+            <div><b id="opt-attention"></b>с замечаниями</div>
+            <div><b id="opt-size"></b>удаление ZIP</div>
+            <div><b id="opt-backup"></b>на резерв</div>
+          </div>
+          <p id="opt-scope"></p>
+          <div class="opt-presets">
+            <strong>План обработки</strong>
+            <button
+              id="opt-defaults"
+              class="button button-small button-outline"
+            >
+              Основной план
+            </button>
+            <button
+              id="opt-only-zip"
+              class="button button-small button-outline"
+            >
+              Только дубли ZIP
+            </button>
+          </div>
+          <p id="opt-plan"></p>
+          <details id="opt-rules">
+            <summary>Настроить правила</summary>
+            <div class="opt-options" id="opt-options"></div>
+            <small>
+              Компактный резерв хранит прежние теги и пути, если звук остался
+              прежним. Остальные изменения требуют полных копий. Удалённые без
+              копии ZIP восстановить нельзя.
+            </small>
+          </details>
+          <details id="opt-budget">
+            <summary><span id="opt-needed"></span> · Задать лимит</summary>
+            <p>
+              Chrome не показывает свободное место на диске с книгами. Укажите,
+              сколько можно занять до удаления ZIP, с запасом на обложки. В
+              подбор попадут отмеченные книги, готовые к обработке.
+            </p>
+            <div class="opt-budget-input">
+              <label for="opt-limit">Лимит, ГБ</label>
+              <input
+                id="opt-limit"
+                type="number"
+                min="0.1"
+                step="any"
+                inputmode="decimal"
+                placeholder="10"
+              />
+              <button id="opt-fit" class="button button-small button-outline">
+                Подобрать из отмеченных
+              </button>
+            </div>
+          </details>
+          <div class="opt-filters">
+            <label
+              ><input id="opt-all" type="checkbox" /> Все готовые к обработке</label
+            >
+            <select aria-label="Показать книги" id="opt-filter">
+              <option value="all">Все книги</option>
+              <option value="optimize">Можно оптимизировать</option>
+              <option value="repair">Можно исправить</option>
+              <option value="damaged">Повреждён звук</option>
+              <option value="restricted">Только на ЛитРес</option>
+              <option value="missing">Нет файла</option>
+              <option value="warning">Нужна проверка</option>
+              <option value="ok">В порядке</option>
+              <option value="zip">Совпадения ZIP</option>
+              <option value="notes">С замечаниями</option>
+              <option value="chosen">Выбранные</option>
+            </select>
+            <button class="button button-small button-outline" id="opt-recheck">
+              Проверить заново
+            </button>
+          </div>
+          <div id="opt-list"></div>
+        </div>
+        <div id="opt-summary" hidden></div>
+        <p id="opt-error" role="alert"></p>
+      </section>
+      <footer>
+        <div id="opt-cost" aria-live="polite"></div>
+        <button id="opt-stop" class="button button-outline">Остановить</button>
+        <button id="opt-undo" class="button button-outline" hidden>
+          Отменить обработку
+        </button>
+        <button id="opt-forget" class="button button-outline" hidden>
+          Сбросить план
+        </button>
+        <button id="opt-resume" class="button button-primary" hidden>
+          Продолжить
+        </button>
+        <button id="opt-apply" class="button button-primary" hidden>
+          Проверить план
+        </button>
+        <button id="opt-back" class="button button-outline" hidden>
+          Назад
+        </button>
+        <button id="opt-confirm" class="button button-primary" hidden>
+          Подтвердить
+        </button>
+        <button id="opt-done" class="button button-primary" hidden>
+          Готово
+        </button>
+      </footer>
+    </dialog>
     <dialog id="audio-batch-dialog" aria-labelledby="ab-heading">
       <header class="ab-head">
         <span class="ab-symbol" data-icon="headphones"></span>

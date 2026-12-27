@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../src/db.js";
 import { listEditions, saveProgress } from "../src/audio-catalog.js";
+import { saveReading } from "../src/reader-store.js";
 import { matchingBooks } from "../src/cabinet-shelves.js";
 import { writeMetadata } from "../src/metadata.js";
 import {
@@ -35,6 +36,7 @@ function fixture(t) {
   globalThis.chrome = {
     runtime: {
       async sendMessage(request) {
+        if (request.event === "readingChanged") return;
         assert.equal(request.action, "recordLocalScan");
         assert.equal(request.rootId, "one");
         assert.ok(request.files.every((f) => !f.handle));
@@ -53,6 +55,56 @@ function fixture(t) {
   });
   return { root, meta, links, books, scans };
 }
+
+test("an old AppleDouble scan refreshes once, retaining IDs and real progress without false missing files", async (t) => {
+  const { root, scans, meta } = fixture(t);
+  await seed(root, "Book/01.mp3", "chapter");
+  await seed(root, "Book/._01.mp3", "sidecar");
+  const first = await loadCabinet("one");
+  const id = first.books[0].id;
+  const [edition] = await listEditions({ rootId: "one" });
+  const [track] = edition.tracks;
+  await saveProgress(edition, {
+    trackId: track.id,
+    position: 11,
+    updatedAt: 123,
+  });
+  const ghost = "Book/._01.mp3";
+  const fake = { path: ghost, name: "._01.mp3", localId: "ghost" };
+  const stale = meta.get("audio-index:one");
+  stale.files.push({ ...stale.files[0], ...fake, trackId: "ghost" });
+  stale.editions[0].tracks.unshift({ ...track, ...fake, id: "ghost" });
+  stale.editions.push({
+    ...stale.editions[0],
+    id: "phantom",
+    tracks: [stale.editions[0].tracks[0]],
+  });
+  const local = meta.get("local-index:one");
+  local.files.push({ ...local.files[0], ...fake });
+  const identity = meta.get("file-identity:one");
+  identity.files.push({ ...identity.files[0], ...fake });
+  identity.missing.push({ ...fake, path: "Book/._02.mp3" });
+  const cached = await listEditions({ rootId: "one" });
+  assert.equal(cached.length, 1);
+  assert.deepEqual(
+    cached[0].tracks.map((t) => t.id),
+    [track.id],
+  );
+  for (let i = 0; i < 2; i++) {
+    const snapshot = await loadCabinet("one");
+    assert.equal(snapshot.books[0].id, id);
+    assert.deepEqual(snapshot.books[0].paths, [track.path]);
+    assert.deepEqual(snapshot.missing, []);
+    assert.equal(scans.length, 2);
+  }
+  const [updated] = await listEditions({ rootId: "one" });
+  assert.equal(updated.progress.position, 11);
+  assert.equal(updated.tracks[0].id, track.id);
+  assert.equal(updated.missingTracks, undefined);
+  assert.equal(meta.get("file-identity:one").files.length, 1);
+  assert.equal(meta.get("audio-index:one").files.length, 1);
+  assert.deepEqual(meta.get("audio-index:one").unavailable, []);
+});
 
 test("cabinet uses the real player edition and track order, keeping audio versions separate", async (t) => {
   const { root, scans } = fixture(t);
@@ -226,10 +278,13 @@ test("downloads completed after an earlier scan appear automatically, including 
   assert.equal(scans.length, 2);
 });
 
-test("portable settings are opt-in, survive cached reads and can be revoked from the cabinet", async (t) => {
+test("cached legacy shelves publish the catalog, bookmarks and history once, then respect opt-out", async (t) => {
   const { root, scans, meta } = fixture(t);
   await seed(root, "story.txt", "plain");
-  const before = await loadCabinet("one");
+  const before = await loadCabinet("one", {
+    options: { portable: false, history: false },
+  });
+  delete meta.get("audio-config:one").portabilityVersion;
   assert.deepEqual(before.options, { portable: false, history: false });
   assert.equal(root.children.has(".dowlit"), false);
   const key = "reading:one:story.txt";
@@ -243,7 +298,7 @@ test("portable settings are opt-in, survive cached reads and can be revoked from
     bookmarks: [{ ...position, createdAt: 88 }],
   });
   const options = { portable: true, history: true };
-  const enabled = await loadCabinet("one", { rescan: true, options });
+  const enabled = await loadCabinet("one");
   assert.deepEqual(enabled.options, options);
   assert.equal(root.children.has(".dowlit"), true);
   assert.equal(enabled.warning, undefined);
@@ -264,6 +319,84 @@ test("portable settings are opt-in, survive cached reads and can be revoked from
     options: { portable: false, history: true },
   });
   assert.deepEqual(disabled.options, { portable: false, history: false });
+  assert.deepEqual((await loadCabinet("one")).options, disabled.options);
+  assert.equal(scans.length, 3);
+});
+
+test("connecting a folder to an empty profile restores reading positions, bookmarks and history by default", async (t) => {
+  const { root, meta } = fixture(t);
+  const path = "Книги/Время.txt";
+  await seed(root, path, "text");
+  const first = await loadCabinet("one");
+  assert.deepEqual(first.options, { portable: true, history: true });
+  const position = { index: 3, offset: 0.5, progress: 0.42 };
+  const record = {
+    ...position,
+    title: "Время",
+    updatedAt: 100,
+    bookmarks: [{ ...position, createdAt: 95 }],
+    history: [90, 55],
+  };
+  const saved = await saveReading("one", root, path, record);
+  assert.equal(saved.warning, undefined);
+  const original = meta.get("reading:one:" + path);
+  const libraryId = meta.get("audio-config:one").libraryId;
+  // Simulate a fresh installation; only the user-selected handle survives.
+  meta.clear();
+  meta.set("library-root:one", { rootId: "one", handle: root });
+  const restored = await loadCabinet("one");
+  assert.equal(restored.warning, undefined);
+  assert.equal(restored.books[0].progress, position.progress);
+  assert.equal(meta.get("audio-config:one").libraryId, libraryId);
+  const current = meta.get("reading:one:" + path);
+  assert.equal(current.readingId, original.readingId);
+  assert.notEqual(current.localId, original.localId);
+  assert.deepEqual(current.bookmarks, record.bookmarks);
+  assert.deepEqual(current.history, record.history);
+});
+
+test("interrupted first import retries audio and reader positions before using cached shelves", async (t) => {
+  const { root, meta, scans } = fixture(t);
+  const path = "Новелла.txt";
+  await seed(root, path, "text");
+  await seed(root, "История/01.mp3", "one");
+  await loadCabinet("one");
+  const [book] = await listEditions();
+  await saveProgress(
+    book,
+    { trackId: book.tracks[0].id, position: 16, updatedAt: 200 },
+    { flush: true },
+  );
+  await saveReading("one", root, path, {
+    title: "Новелла",
+    index: 12,
+    offset: 0,
+    progress: 0.44,
+    updatedAt: 90,
+    bookmarks: [],
+    history: [76],
+  });
+  meta.clear();
+  meta.set("library-root:one", { rootId: "one", handle: root });
+  const abort = new AbortController();
+  const save = meta.set.bind(meta);
+  const intercept = t.mock.method(meta, "set", (key, row) => {
+    if (key === "audio-config:one" && row.pendingImport) abort.abort();
+    return save(key, row);
+  });
+  await assert.rejects(loadCabinet("one", { signal: abort.signal }), {
+    name: "AbortError",
+  });
+  intercept.mock.restore();
+  assert.ok(meta.get("audio-config:one").pendingImport);
+  assert.equal(meta.has("reading:one:" + path), false);
+  assert.equal((await listEditions())[0].progress, null);
+  const restored = await loadCabinet("one");
+  assert.equal(restored.warning, undefined);
+  assert.equal((await listEditions())[0].progress.position, 16);
+  assert.equal(meta.get("reading:one:" + path).index, 12);
+  assert.equal(meta.get("audio-config:one").pendingImport, undefined);
+  await loadCabinet("one");
   assert.equal(scans.length, 3);
 });
 
@@ -335,7 +468,7 @@ test("Files scans and the cabinet exchange positions and bookmarks under the sam
     history: [90],
     bookmarks: [{ ...place, createdAt: 90 }],
   });
-  await indexFolder("one", root, rows);
+  await indexFolder("one", root, rows, { options: { portable: false } });
   assert.ok(!root.children.has(".dowlit"));
   const result = await indexFolder("one", root, rows, {
     options: { portable: true, history: false },

@@ -33,7 +33,7 @@ try {
   const page = await ctx.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(
-    "chrome-extension://" + new URL(worker.url()).host + "/src/cabinet.html",
+    "chrome-extension://" + new URL(worker.url()).host + "/src/cabinet.html#cabinet",
   );
   await page.evaluate(async () => {
     const root = await (

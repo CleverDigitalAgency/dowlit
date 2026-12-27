@@ -1,6 +1,8 @@
 import { db } from "./db.js";
+import { playableEdition, playableProgress } from "./audio-index.js";
 import {
   getLibraryDirectoryById,
+  isLibrarySystemPath,
   validateRelativePath,
 } from "./local-files.js";
 import { normalizeProgress, orderedTracks } from "./player-state.js";
@@ -41,9 +43,11 @@ async function collect(config) {
     positions = [],
     bookmarks = [],
     history = [];
-  for (const edition of index.editions) {
+  for (const item of index.editions) {
+    const edition = playableEdition(item);
+    if (!edition) continue;
     const { id, title, author, version, narrator } = edition;
-    const saved = audio.get(id)?.state;
+    const saved = playableProgress(edition, audio.get(id)?.state);
     const state = normalizeProgress(edition, saved);
     books.push([id, "audio", title, author, version, narrator || null]);
     orderedTracks(edition, state).forEach((track, i) => {
@@ -100,6 +104,7 @@ async function collect(config) {
   // groups the formats together on one cover.
   for (const file of index.files) {
     if (file.kind !== "text" && file.kind !== "archive") continue;
+    if (isLibrarySystemPath(file.path)) continue;
     const path = validateRelativePath(file.path);
     const id = "text:" + path;
     const row = reading.get(path);

@@ -205,3 +205,109 @@ test("external replacements between writing and commit win, and failed closes le
     undefined,
   );
 });
+
+async function archiveFixture({ preview = false } = {}) {
+  const state = await fixture();
+  const { book, db, root, owner, meta, track } = state;
+  const localPath = folder + "/mp3-zip/Книга.mp3.zip";
+  const parent = { key: "zip", path: localPath, format: "mp3-zip", size: 99 };
+  book.files = [parent];
+  if (preview)
+    book.files.push({ key: "fragment", fragment: true, path: track.localPath });
+  const original = JSON.stringify(book, null, 2);
+  await seed(root, path, original);
+  await db.put("jobs", { ...owner, url: asUrl(original) });
+  await db.put("files", { ...meta, localSize: Buffer.byteLength(original) });
+  const source = {
+    ...track,
+    format: "mp3-zip",
+    fileKey: "zip",
+    expectedSize: 99,
+    localPath,
+    key: "1:15:zip:folder:root",
+    presence: "missing",
+    optimizedTo: ["a", "b"],
+  };
+  const children = ["a", "b"].map((fileKey, i) => ({
+    ...track,
+    fileKey,
+    key: "1:15:" + fileKey + ":folder:root",
+    archiveKey: "zip",
+    format: "mp3-256",
+    outputFormat: "mp3-256",
+    track: i + 1,
+    total: 2,
+    bitrate: 256,
+    filename: "0" + i + ".mp3",
+    chapter: i ? "Продолжение" : "Пролог",
+    localPath: i ? folder + "/mp3-256/002 — Продолжение.mp3" : track.localPath,
+  }));
+  await seed(root, children[1].localPath, new Uint8Array(37));
+  await db.putMany("files", [source, ...children]);
+  return { ...state, original, source, children, parent };
+}
+
+test("a verified ZIP-only edition gains every MP3 row in track order, without replacing the original ZIP entry", async () => {
+  const { root, update, children, parent, db } = await archiveFixture();
+  assert.equal(await update(), true);
+  const parsed = JSON.parse(await read(root, path));
+  assert.deepEqual(parsed.files[0], parent);
+  assert.equal(parsed.files.length, 3);
+  for (const r of children) {
+    assert.deepEqual(parsed.files[r.track], {
+      key: r.fileKey,
+      archiveKey: "zip",
+      kind: "audio",
+      format: "mp3-256",
+      outputFormat: "mp3-256",
+      filename: r.filename,
+      track: r.track,
+      total: 2,
+      bitrate: 256,
+      size: 37,
+      localSize: 37,
+      fragment: false,
+      path: r.localPath,
+      chapter: r.chapter,
+    });
+  }
+  assert.equal(await update(), false);
+  await db.put("files", { ...children[1], chapter: "Новая глава" });
+  assert.equal(await update(), true);
+  const current = JSON.parse(await read(root, path));
+  assert.equal(current.files.length, 3);
+  assert.equal(current.files[2].chapter, "Новая глава");
+});
+
+test("a planned preview path does not conceal a full extracted track", async () => {
+  const { root, update, children } = await archiveFixture({ preview: true });
+  assert.equal(await update(), true);
+  const current = JSON.parse(await read(root, path));
+  assert.deepEqual(
+    current.files.map((f) => f.key),
+    ["zip", "fragment", "a", "b"],
+  );
+  assert.equal(current.files[2].path, children[0].localPath);
+});
+
+test("a missing track, repeated ordinal, conflicting key or foreign edition cannot publish a partial ZIP set", async () => {
+  for (const mutate of [
+    (_, children) => (children[0].presence = "missing"),
+    (_, children) => (children[0].track = 2),
+    (_, children) => (children[0].localRootId = "other"),
+    (_, children) => (children[0].localPath = "Другой/Книга/mp3-256/001.mp3"),
+    (_, children) => (children[0].localPath = children[1].localPath),
+    (_, children) => (children[0].archiveKey = "other"),
+    (_, children) => (children[0].filename = "../danger.mp3"),
+    (source) => (source.optimizedTo = ["a", "a"]),
+    (source) => (source.localPath = "Другая/Книга.mp3.zip"),
+    (source) => (source.expectedSize = 77),
+  ]) {
+    const { root, db, children, update, source, original } =
+      await archiveFixture();
+    mutate(source, children);
+    await db.putMany("files", [source, ...children]);
+    assert.equal(await update(), false, mutate.toString());
+    assert.equal(await read(root, path), original);
+  }
+});

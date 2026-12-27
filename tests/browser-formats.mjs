@@ -68,11 +68,15 @@ try {
   await el("#backup-library").click();
   assert.ok(await input("all").isChecked());
   const full = await check("all", 58);
+  assert.equal(await el("#preview-restore-archives").isVisible(), false);
+  assert.equal(await el("#preview-compare-zip").isVisible(), false);
   assert.match(
     await el("#preview-audio-note").innerText(),
     /архивы с MP3 от ЛитРес \(5 книг\)/,
   );
   const best = await check("best", 48);
+  assert.equal(await el("#preview-restore-archives").isVisible(), false);
+  assert.ok(await el("#preview-compare-zip").isVisible());
   assert.match(
     await el("#preview-audio-note").innerText(),
     /временно загрузим ZIP/,
@@ -229,6 +233,99 @@ try {
   await el("#detail-backup").click();
   await check("all", 6);
   await check("best", 4);
+  await page.keyboard.press("Escape");
+  await el('.nav-item[data-route="settings"]').click();
+  const optimize = el('[name="autoOptimize"]');
+  assert.equal(await optimize.isChecked(), false);
+  const sample = el("#folder-example");
+  const before = await sample.innerText();
+  await optimize.check();
+  assert.match(await sample.innerText(), /Автор \/ Серия \/ 01 — Название/);
+  await el('select[name="destination"]').selectOption("downloads");
+  assert.doesNotMatch(await sample.innerText(), /Серия/);
+  await optimize.uncheck();
+  await el('select[name="destination"]').selectOption("folder");
+  assert.equal(await sample.innerText(), before);
+
+  // The normal extension page with an isolated browser-private folder and
+  // a mock worker. No real downloads, browser accounts or folder picker.
+  await page.addInitScript(() => {
+    let state;
+    window.chrome ||= {};
+    chrome.tabs = { onRemoved: { addListener() {} } };
+    chrome.runtime = {
+      getContexts: async () => [],
+      onMessage: { addListener() {} },
+      sendMessage: async ({ action, settings, overrides }) => {
+        if (!state) {
+          const { createDemoState } = await import("/src/demo.js");
+          state = createDemoState();
+          state.jobs = [];
+          state.books = state.books.filter((b) => b.id === "900002");
+        }
+        if (action === "getState")
+          return { ok: true, data: structuredClone(state) };
+        if (action === "updateSettings") {
+          state.settings = settings;
+          window.lastSaved = settings;
+          return { ok: true, data: settings };
+        }
+        if (action === "previewDownload") {
+          return {
+            ok: true,
+            data: {
+              planId: "plan",
+              accountId: state.account.id,
+              destination: state.destination,
+              excludedArchives: overrides.allFormats ? 1 : 0,
+              files: overrides.restoreArchives
+                ? [
+                    {
+                      bookId: "900002",
+                      path: "Архив/Книга.mp3.zip",
+                      format: "mp3-zip",
+                    },
+                  ]
+                : [],
+            },
+          };
+        }
+        throw Error("Unexpected request " + action);
+      },
+    };
+  });
+  await page.goto(origin + "/src/library.html#settings");
+  await page.evaluate(async () => {
+    const { db } = await import("/src/db.js");
+    const handle = await navigator.storage.getDirectory();
+    await db.put("meta", {
+      key: "library-root:demo-books",
+      rootId: "demo-books",
+      handle,
+    });
+  });
+  await el("#settings-account-label")
+    .filter({ hasText: "Демонстрационная библиотека" })
+    .waitFor();
+  await optimize.check();
+  await el("#settings-form [type=submit]").click();
+  await page.waitForFunction(() => window.lastSaved?.autoOptimize === true);
+  await el('.nav-item[data-route="library"]').click();
+  await el("#backup-library").click();
+  await el("#preview-restore-archives").waitFor();
+  assert.equal(await el("#preview-compare-zip").isVisible(), false);
+  assert.match(await el("#preview-restore-label").innerText(), /Снова скачать/);
+  assert.ok(await el("#enqueue-btn").isDisabled());
+  await el("#preview-restore-archives").check();
+  await el("#preview-files code")
+    .filter({ hasText: "Книга.mp3.zip" })
+    .waitFor();
+  await input("preferred").check();
+  assert.match(await el("#preview-mode-help").innerText(), /Автооптимизация/);
+  await el("#preview-restore-archives").waitFor({ state: "hidden" });
+  await input("all").check();
+  await el("#preview-restore-archives").waitFor();
+  assert.equal(await el("#preview-restore-archives").isChecked(), false);
   assert.deepEqual(errors, []);
   console.log("OK · library, selected and single book previews");
 } finally {

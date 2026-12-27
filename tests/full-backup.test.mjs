@@ -567,14 +567,17 @@ test("best preview switches independently from all, custom and preferences for t
   const nodes = {
     "preview-custom-formats": {},
     "preview-mode-help": {},
-    "preview-format-options": { querySelectorAll: () => [] },
+    "preview-format-options": {
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    },
   };
   const next = new Function(
     "$",
     "previewBase",
     "previewCustom",
     `
-    let previewMode, previewOverrides;
+    let previewMode, previewOverrides, previewRootId = null;
     ${apply}
     return mode => {previewMode = mode; applyPreviewMode(); return previewOverrides;};
   `,
@@ -635,6 +638,8 @@ test("Managed plans probe ZIP only for best MP3, persist a single shared recipe 
   const files = core.normalizeFiles([
     {
       file_type: "standard_quality_mp3_128kbps",
+      sample_rate: "44100",
+      channels: 2,
       files: [
         { id: 11, filename: "00.mp3", size: 16000, seconds: 1 },
         {
@@ -642,6 +647,8 @@ test("Managed plans probe ZIP only for best MP3, persist a single shared recipe 
           filename: "01.mp3",
           size: 32000,
           seconds: 2,
+          sample_rate: 48000,
+          channels: "1",
           chapter: "Глава 2. Лес",
         },
       ],
@@ -696,9 +703,14 @@ test("Managed plans probe ZIP only for best MP3, persist a single shared recipe 
   ])
     assert.equal((await h.planDownload(["10"], params)).checkCount, 0);
   await h.enqueue(null, null, planned.planId);
-  assert.equal(
-    (await h.database.get("meta", planned.files[0].audioCheck)).pending.length,
-    2,
+  const recipe = await h.database.get("meta", planned.files[0].audioCheck);
+  assert.equal(recipe.pending.length, 2);
+  assert.deepEqual(
+    recipe.tracks.map(({ sampleRate, channels }) => [sampleRate, channels]),
+    [
+      [44100, 2],
+      [48000, 1],
+    ],
   );
 });
 

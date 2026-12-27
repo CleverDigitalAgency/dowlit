@@ -293,7 +293,7 @@ try {
   }
 
   // Exercise the separate connected-folder path through openCabinet() as well.
-  await page.goto(base + "cabinet.html");
+  await page.goto(base + "cabinet.html#cabinet");
   await importCovers(true);
   await page.waitForSelector('body[data-renderer="webgl"]');
   await settings();
@@ -312,7 +312,7 @@ try {
   await screenshot("hall-cabinet");
   // Change the preference in an ordinary cabinet tab with the hall open.
   const cabinet = await ctx.newPage();
-  await cabinet.goto(base + "cabinet.html");
+  await cabinet.goto(base + "cabinet.html#cabinet");
   await cabinet.locator(".top [data-do=view]").click();
   await cabinet.locator("#hall-renderer").selectOption("webgl");
   await page.waitForSelector('body[data-renderer="webgl"]');

@@ -2,6 +2,8 @@ const transferring = (job) =>
   job.status === "downloading" || job.status === "starting";
 
 export function matchesJob(job, filter = "all") {
+  if (filter === "review")
+    return job.status === "completed" && !!job.healthWarning;
   if (filter === "active") return job.status === "queued" || transferring(job);
   return filter === "all" || job.status === filter;
 }
@@ -28,8 +30,8 @@ export function summarizeJobs(jobs) {
   let fileProgress = 0;
   for (const job of jobs) {
     // A catalogue entry for a read-only edition is not a transfer.
-    if (job.status === "restricted") {
-      summary.restricted = (summary.restricted || 0) + 1;
+    if (job.status === "restricted" || job.status === "restored") {
+      summary[job.status] = (summary[job.status] || 0) + 1;
       summary.total--;
       continue;
     }
@@ -41,6 +43,7 @@ export function summarizeJobs(jobs) {
     if (transferring(job)) summary.transferring.push(job);
 
     const done = job.status === "completed";
+    if (done && job.healthWarning) summary.review = (summary.review || 0) + 1;
     const received = positive(job.bytesReceived);
     const size =
       positive(job.totalBytes) || positive(job.size) || (done ? received : 0);
@@ -54,12 +57,15 @@ export function summarizeJobs(jobs) {
     fileProgress += done ? 1 : size ? Math.min(1, received / size) : 0;
   }
   if (
-    summary.restricted &&
+    (summary.restricted || summary.restored) &&
     summary.completed === summary.total &&
-    jobs.every((job) => job.status === "restricted" || isAsset(job))
+    jobs.every(
+      (job) => ["restricted", "restored"].includes(job.status) || isAsset(job),
+    )
   ) {
     // Previously downloaded cover art and book.json are not the book.
-    summary.onlyRestricted = true;
+    if (summary.restricted) summary.onlyRestricted = true;
+    else summary.onlyRestored = true;
   } else if (summary.total) {
     // With missing lengths, use equal weights for files. A small cover alone
     // should never make a whole audiobook look complete.
@@ -77,7 +83,11 @@ export function summarizeJobs(jobs) {
 function typeOf(job, book) {
   const format = job.format;
   if (isAsset(job)) return "assets";
-  if (/^(?:mp3(?:-\d+|-zip)?|m4a|m4b|mp4|aac|flac|opus|ogg|wav)$/i.test(format))
+  if (
+    /^(?:mp3(?:-\d+|-zip|-vbr)?|m4a|m4b|mp4|aac|flac|opus|ogg|wav)$/i.test(
+      format,
+    )
+  )
     return "audio";
   if (
     /^(?:(?:ios\.)?epub|fb2|fb3|txt|rtf|(?:a[46]\.)?pdf|mobi(?:\.prc)?|djvu)(?:\.zip)?$/i.test(
@@ -156,7 +166,9 @@ export function groupDownloads(jobs, books = [], filter = "all") {
   const result = visible(groups, filter).filter(
     (group) =>
       filter !== "completed" ||
-      !group.jobs.some((job) => job.status === "restricted") ||
+      !group.jobs.some(
+        (job) => job.status === "restricted" || job.status === "restored",
+      ) ||
       group.jobs.some((job) => !isAsset(job) && job.status === "completed"),
   );
   for (const group of result) {

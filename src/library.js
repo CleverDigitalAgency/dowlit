@@ -1,3 +1,4 @@
+import { watchProfiles } from "./portable-client.js";
 import {
   groupDownloads,
   matchesJob,
@@ -9,6 +10,7 @@ import {
   litresBookUrl,
   publicCoverUrl,
   buildFilePath,
+  downloadSettings,
   filterBooks,
   selectFiles,
   formatBytes,
@@ -136,6 +138,7 @@ const formatLabels = {
   fb3: "FB3",
   "ios.epub": "EPUB · iOS",
   "mp3-zip": "ZIP с MP3 от ЛитРес",
+  "mp3-vbr": "MP3 · переменный битрейт",
   "mp3-128": "MP3 · 128 кбит/с",
   "mp3-64": "MP3 · 64 кбит/с",
   m4b: "M4B",
@@ -152,6 +155,7 @@ const statusLabels = {
   unknown: "Наличие не подтверждено",
 };
 const jobLabels = {
+  restored: "Снова доступно",
   queued: "В очереди",
   starting: "Подготовка",
   downloading: "Скачивается",
@@ -212,6 +216,7 @@ function saveUi() {
       "dowlit-ui",
       JSON.stringify({ view, sort: filters.sort }),
     );
+    window.dispatchEvent(new Event("dowlit-ui-change"));
   } catch {}
 }
 async function api(action, params = {}) {
@@ -316,7 +321,7 @@ function setRoute(next) {
         "aria-label",
         {
           library: "Моя библиотека",
-          new: "Новые книги",
+          new: "Новое",
           favorites: "Избранное",
           downloads: "Загрузки",
           settings: "Настройки",
@@ -399,7 +404,8 @@ function authorized() {
 function renderAuth() {
   const status = authStatus(),
     needsAuth =
-      !!state.account && ["expired", "account-changed"].includes(status);
+      !!state.account &&
+      ["expired", "account-changed", "restored"].includes(status);
   $("auth-banner").hidden = !needsAuth;
   if (needsAuth) {
     $("auth-banner-title").textContent =
@@ -409,7 +415,9 @@ function renderAuth() {
     $("auth-banner-description").textContent =
       status === "account-changed"
         ? "Библиотека прежнего аккаунта сохранена, его загрузки приостановлены. Войдите в нужный аккаунт на ЛитРес или подтвердите подключение нового."
-        : "Время входа на ЛитРес истекло. Ваш каталог и история на месте, новые загрузки приостановлены. Войдите на сайте и вернитесь сюда.";
+        : status === "restored"
+          ? "Каталог и очередь восстановлены из папки. Подтвердите вход в тот же аккаунт и нажмите «Продолжить все» в загрузках."
+          : "Время входа на ЛитРес истекло. Ваш каталог и история на месте, новые загрузки приостановлены. Войдите на сайте и вернитесь сюда.";
   }
   if (!needsAuth) $("auth-banner-feedback").hidden = true;
   if (!authorized() && $("preview-dialog").open) {
@@ -584,9 +592,9 @@ function renderCatalog() {
       "Соберите всё любимое в одном месте. И сохраните себе.",
     ],
     new: [
-      "ПОПОЛНЕНИЯ ВАШЕЙ КОЛЛЕКЦИИ",
-      "Новые книги",
-      "Появились в библиотеке после первого подключения. Выберите, что сохранить.",
+      "ПОСЛЕ ОБНОВЛЕНИЯ БИБЛИОТЕКИ",
+      "Новое",
+      "Здесь собраны новые книги и те, которые снова можно скачать. Выберите, что сохранить.",
     ],
     favorites: [
       "К НИМ ХОЧЕТСЯ ВОЗВРАЩАТЬСЯ",
@@ -655,6 +663,7 @@ function renderCatalog() {
       b.status,
       b.favorite,
       b.isNew,
+      b.downloadRestored,
       b.rating,
       b.duration,
       b.pages,
@@ -673,13 +682,13 @@ function renderCatalog() {
         route === "favorites"
           ? "Любимые книги будут здесь"
           : route === "new"
-            ? "Все новинки уже замечены"
+            ? "Вы всё просмотрели"
             : "Библиотека пока пуста";
       $("empty-description").textContent =
         route === "favorites"
           ? "Нажмите на сердечко у книги, чтобы добавить её в избранное."
           : route === "new"
-            ? "После следующего пополнения вы увидите новые книги в этом разделе."
+            ? "Обновите библиотеку, чтобы проверить, появились ли новые книги или доступные файлы."
             : state.sync.running
               ? "Загружаем вашу библиотеку…"
               : "Обновите библиотеку или проверьте аккаунт на ЛитРес.";
@@ -793,7 +802,14 @@ function renderBookCard(book) {
   const badges = node("div", "cover-badges");
   if (book.downloadRestricted)
     badges.append(node("span", "cover-tag", "Только на ЛитРес"));
-  else if (book.isNew) badges.append(node("span", "cover-tag new", "НОВОЕ"));
+  else if (book.isNew)
+    badges.append(
+      node(
+        "span",
+        "cover-tag new",
+        book.downloadRestored ? "Снова доступно" : "НОВОЕ",
+      ),
+    );
   else if (book.status === "downloaded") {
     const badge = node("span", "cover-tag");
     badge.append(icon("check"), "Скачано");
@@ -866,7 +882,13 @@ function renderBookCard(book) {
   card.append(info);
   const side = node("div", "book-list-side");
   side.append(
-    node("span", "book-state", statusLabels[book.status] || "Не скачано"),
+    node(
+      "span",
+      "book-state",
+      book.downloadRestored
+        ? "Снова доступно"
+        : statusLabels[book.status] || "Не скачано",
+    ),
   );
   if (book.downloadRestricted) {
     const open = bookLink(book, "button button-outline button-small");
@@ -1078,10 +1100,14 @@ function renderJobs() {
   restrictedTab.hidden = !restricted && jobFilter !== "restricted";
   restrictedTab.textContent =
     "Только на ЛитРес" + (restricted ? " · " + restricted : "");
+  const reviewTab = document.querySelector('[data-job-filter="review"]');
+  reviewTab.hidden = !stats.review && jobFilter !== "review";
+  reviewTab.textContent =
+    "Проверить аудио" + (stats.review ? " · " + stats.review : "");
   document.querySelector('[data-action="retry-failed"]').hidden =
     !stats.failed || jobFilter === "restricted";
   document.querySelector("#downloads-view .queue-actions").hidden =
-    jobFilter === "restricted";
+    jobFilter === "restricted" || jobFilter === "review";
   const retryHint = $("queue-retry-hint");
   retryHint.hidden =
     !needsReload() && (!stats.failed || !["failed", "all"].includes(jobFilter));
@@ -1110,6 +1136,7 @@ function renderJobs() {
   const key = JSON.stringify([
     jobs.length,
     counts,
+    stats.review,
     restricted,
     hasCancelled,
     jobFilter,
@@ -1119,13 +1146,15 @@ function renderJobs() {
   if (key === jobsSignature) return;
   $("jobs-count").textContent = visible.length;
   $("jobs-caption").textContent =
-    jobFilter === "restricted"
-      ? "Эти издания можно открыть на сайте или в приложении ЛитРес. Они не требуют повторной загрузки."
-      : bookCount(visible.length) +
-        (jobFilter === "all" ? "" : " по фильтру") +
-        " · " +
-        fileCount(stats.total) +
-        " всего";
+    jobFilter === "review"
+      ? "Оригиналы сохранены. Проверьте отмеченные дорожки и архивы в разделе «Файлы»."
+      : jobFilter === "restricted"
+        ? "Эти издания можно открыть на сайте или в приложении ЛитРес. Они не требуют повторной загрузки."
+        : bookCount(visible.length) +
+          (jobFilter === "all" ? "" : " по фильтру") +
+          " · " +
+          fileCount(stats.total) +
+          " всего";
   $("queue-summary").replaceChildren(
     ...counts.map(([label, count, detail]) => {
       const el = node("div", "queue-stat");
@@ -1191,6 +1220,7 @@ function renderSettings() {
     "saveMetadata",
     "saveCover",
     "extractArchives",
+    "autoOptimize",
   ])
     form.elements[name].checked = !!s[name];
   const mp3 = form.elements.mp3Template.value;
@@ -1251,12 +1281,17 @@ function updateFolderExample() {
     ? form.elements.mp3Template.value.trim()
     : form.elements.mp3Preset.value;
   try {
-    const path = buildFilePath(book, file, {
-      folder,
-      layout,
-      mp3Template,
-      destination,
-    });
+    const path = buildFilePath(
+      book,
+      file,
+      downloadSettings({
+        autoOptimize: form.elements.autoOptimize.checked,
+        folder,
+        layout,
+        mp3Template,
+        destination,
+      }),
+    );
     $("folder-example").textContent =
       (destination === "folder"
         ? state.destination?.name || "Выбранная папка"
@@ -1289,7 +1324,7 @@ async function saveSettings(event) {
         notifications = false;
         form.elements.notifications.checked = false;
         toast(
-          "Системные уведомления не разрешены. Новые книги остаются в библиотеке.",
+          "Системные уведомления не разрешены. Обновления появятся в разделе «Новое».",
         );
       }
     }
@@ -1305,6 +1340,7 @@ async function saveSettings(event) {
       notifications,
       saveMetadata: form.elements.saveMetadata.checked,
       saveCover: form.elements.saveCover.checked,
+      autoOptimize: form.elements.autoOptimize.checked,
       filenameTemplate: form.elements.filenameTemplate.value.trim(),
       mp3Template:
         form.elements.mp3Preset.value === "manual"
@@ -1404,6 +1440,8 @@ function renderDetail(book) {
   }
   meta.append(facts);
   const tags = node("div", "detail-tags");
+  if (book.downloadRestored)
+    tags.append(node("span", "detail-tag", "Снова можно скачать"));
   for (const genre of (book.genres || []).slice(0, 4))
     tags.append(node("span", "detail-tag", genre));
   for (const series of (book.series || []).slice(0, 1))
@@ -1473,7 +1511,7 @@ function renderDetail(book) {
       ),
     );
   const selectedFormats = new Set(
-    selectFiles(book, state.settings).map((f) => f.format),
+    selectFiles(book, downloadSettings(state.settings)).map((f) => f.format),
   );
   if (byFormat.has("mp3-zip")) {
     const hasTracks = [...byFormat.keys()].some(isMp3Track);
@@ -1483,7 +1521,7 @@ function renderDetail(book) {
         "format-selection-help",
         hasTracks
           ? "ЛитРес предлагает отдельные MP3 и ZIP. Для одного комплекта дорожек выберите «Моя библиотека» при сохранении. Отмечайте ZIP вручную, только если нужен и сам архив."
-          : "ЛитРес предлагает MP3 в ZIP. Для прослушивания в плеере распакуйте архив.",
+          : "ЛитРес предлагает MP3 в ZIP. В режиме «Моя библиотека» в подключённой папке сохраним отдельные дорожки.",
       ),
     );
   }
@@ -1529,7 +1567,7 @@ function isMp3Track(format) {
   return /^mp3(?:-\d+)?$/.test(format);
 }
 function customFormatSelection(overrides = null) {
-  const source = overrides || state.settings;
+  const source = overrides || downloadSettings(state.settings);
   const audio = Array.isArray(source.audioFormats)
     ? source.audioFormats
     : [source.audioFormat || ""];
@@ -1575,17 +1613,31 @@ function applyPreviewMode() {
     preferred: {},
   };
   previewOverrides = { ...previewBase, ...overrides[previewMode] };
+  const optimized = !!previewRootId && state.settings.autoOptimize;
+  const preferred = $("preview-format-options").querySelector(
+    '[value="preferred"] + span small',
+  );
+  if (preferred)
+    preferred.textContent = optimized
+      ? "Все тексты и лучшее аудио"
+      : state.settings.audioFormat === "best"
+        ? "Тексты по выбору и лучшее аудио"
+        : formatLabels[state.settings.audioFormat] || "Ваш обычный набор";
   $("preview-custom-formats").hidden = previewMode !== "custom";
   $("preview-mode-help").textContent = {
     all: "Оригиналы во всех доступных форматах, включая разные варианты качества и ZIP. Не меняем теги. Фрагменты исключены.",
     economy:
       "Все тексты и один аудиоформат на книгу. Сначала M4B, при его отсутствии MP3, затем M4A или ZIP.",
-    best: "Все полные текстовые форматы и все части MP3, M4B и M4A в лучшем доступном качестве для каждого формата. Сам ZIP сохраняем только при отсутствии отдельных дорожек.",
+    best: "Все полные текстовые форматы и лучшие доступные MP3, M4B и M4A. В подключённой папке проверим аудио и сохраним MP3 отдельными файлами.",
     custom:
       "Можно выбрать несколько текстовых и аудиоформатов. Если у книги их нет, она появится в списке недоступных.",
-    preferred:
-      "Используем ваши форматы из настроек. Если выбранного формата нет, покажем это перед загрузкой.",
+    preferred: optimized
+      ? "Сохраним все тексты, M4B, M4A и один проверенный комплект отдельных MP3."
+      : "Используем ваши форматы из настроек. Если выбранного формата нет, покажем это перед загрузкой.",
   }[previewMode];
+  if (optimized && previewMode !== "all")
+    $("preview-mode-help").textContent +=
+      " Автооптимизация добавит серию, номера глав, теги, обложку и book.json.";
   $("preview-format-options")
     .querySelectorAll(".preview-mode")
     .forEach((label) =>
@@ -1751,6 +1803,8 @@ async function changePreviewFolder(action) {
       previewFolders();
     }
   }
+  $("preview-restore-archives").checked = false;
+  applyPreviewMode();
   await updatePreview();
 }
 folderSelect.onchange = () => changePreviewFolder("select");
@@ -1778,7 +1832,9 @@ async function openPreview(ids, overrides = null, scope = "selection") {
       ? "custom"
       : "preferred";
   previewExtract = !!state.settings.extractArchives;
-  $("preview-compare-zip").checked = state.settings.compareZip !== false;
+  $("preview-compare-zip").checked =
+    state.settings.autoOptimize || state.settings.compareZip !== false;
+  $("preview-restore-archives").checked = false;
   $("detail-dialog").close();
   const dialog = $("preview-dialog");
   $("preview-title").textContent =
@@ -1827,13 +1883,7 @@ async function openPreview(ids, overrides = null, scope = "selection") {
   const opts = $("preview-format-options");
   opts.replaceChildren();
   for (const [value, label, help] of [
-    [
-      "preferred",
-      "Из настроек",
-      state.settings.audioFormat === "best"
-        ? "Тексты по выбору и лучшее аудио"
-        : formatLabels[state.settings.audioFormat] || "Ваш обычный набор",
-    ],
+    ["preferred", "Из настроек", ""],
     [
       "custom",
       overrides && !overrides.allFormats
@@ -1895,6 +1945,7 @@ function appendPreviewFiles() {
         icon(f.asset ? "info" : book.kind === "audio" ? "headphones" : "book"),
       );
       const label =
+        (f.splitMp3 && "Отдельные MP3 из ZIP") ||
         formatLabels[f.format] ||
         { metadata: "Сведения о книге · JSON", cover: "Обложка" }[f.format] ||
         f.label ||
@@ -1902,7 +1953,13 @@ function appendPreviewFiles() {
         f.filename;
       desc.append(
         node("strong", "", `${f.bookTitle} · ${label}`),
-        node("code", "", f.path),
+        node(
+          "code",
+          "",
+          f.splitMp3
+            ? f.path.split("/").slice(0, -2).join("/") + "/MP3 · по главам"
+            : f.path,
+        ),
       );
       row.append(
         i,
@@ -1940,6 +1997,7 @@ async function updatePreview() {
   $("preview-size-note").hidden = true;
   $("preview-audio-note").hidden = true;
   $("preview-zip-switch").hidden = true;
+  $("preview-restore-switch").hidden = true;
   try {
     const ids = [...previewIds],
       refreshIds = previewRefreshIds,
@@ -1956,6 +2014,7 @@ async function updatePreview() {
       ...(previewOverrides || {}),
       extractArchives: previewExtract,
       compareZip: $("preview-compare-zip").checked,
+      restoreArchives: $("preview-restore-archives").checked,
     };
     const plan = {
       files: [],
@@ -1964,6 +2023,7 @@ async function updatePreview() {
       checkCount: 0,
       checkBytes: 0,
       candidates: 0,
+      excludedArchives: 0,
       skipped: 0,
       unavailable: [],
     };
@@ -2024,12 +2084,18 @@ async function updatePreview() {
       plan.checkCount += part.checkCount || 0;
       plan.checkBytes += part.checkBytes || 0;
       plan.candidates += part.candidates || 0;
+      plan.excludedArchives += part.excludedArchives || 0;
       plan.totalBytes += Number(part.totalBytes) || 0;
       plan.unknownSizeCount += Number(part.unknownSizeCount) || 0;
       plan.skipped += Number(part.skipped) || 0;
       plan.unavailable.push(...(part.unavailable || []));
     }
     previewPlans = plans;
+    if (plan.excludedArchives) {
+      $("preview-restore-label").textContent =
+        `Снова скачать архивы MP3, исключённые при оптимизации (${plan.excludedArchives}). Отдельные дорожки уже в папке.`;
+      $("preview-restore-switch").hidden = false;
+    }
     const files = plan.files || [];
     const tracks = new Set(
       files.filter((f) => isMp3Track(f.format)).map((f) => f.bookId),
@@ -2056,6 +2122,13 @@ async function updatePreview() {
             (plan.checkBytes ? " · " + formatBytes(plan.checkBytes) : "") +
             "). Если битрейт выше и все части на месте, возьмём их из архива. Иначе скачаем отдельные MP3. Временный архив удалим."
           : "Сохраним отдельные дорожки без проверки ZIP.";
+      note.hidden = false;
+    }
+    if (files.some((f) => f.splitMp3)) {
+      const note = $("preview-audio-note");
+      note.textContent =
+        (note.hidden ? "" : note.textContent + " ") +
+        "Если доступны только MP3 в ZIP, извлечём проверенные дорожки. При ошибке или наличии других файлов сохраним исходный архив.";
       note.hidden = false;
     }
     $("preview-summary").replaceChildren();
@@ -2392,7 +2465,7 @@ const actionMap = {
       ...$("detail-content").querySelectorAll("[name=detailAudio]"),
     ];
     if (
-      state.settings.audioFormat === "best" &&
+      downloadSettings(state.settings).audioFormat === "best" &&
       audioFormats.length &&
       audioOptions.every((option) => option.checked === option.defaultChecked)
     )
@@ -2554,17 +2627,20 @@ document.addEventListener("change", (event) => {
     updateSelection();
     return;
   }
-  if (target.name === "previewCompareZip") updatePreview();
+  if (["previewCompareZip", "previewRestoreArchives"].includes(target.name))
+    updatePreview();
   if (target.name === "previewExtractArchives") {
     previewExtract = target.checked;
     updatePreview();
   }
   if (target.name === "previewMode") {
+    $("preview-restore-archives").checked = false;
     previewMode = target.value;
     applyPreviewMode();
     updatePreview();
   }
   if (["previewAudioFormats", "previewTextFormats"].includes(target.name)) {
+    $("preview-restore-archives").checked = false;
     if (target.name === "previewAudioFormats" && target.checked) {
       for (const option of $("preview-custom-formats").querySelectorAll(
         "[name=previewAudioFormats]",
@@ -2665,6 +2741,7 @@ $("settings-form").addEventListener("input", (event) => {
       "mp3Preset",
       "mp3Template",
       "allTexts",
+      "autoOptimize",
     ].includes(event.target.name)
   )
     updateFolderExample();
@@ -2718,6 +2795,15 @@ async function init() {
   setRoute(location.hash.slice(1) || "library");
   await refresh(true);
   if (!DEMO) {
+    window.addEventListener("dowlit-restored", () => {
+      try {
+        const saved = JSON.parse(localStorage.getItem("dowlit-ui") || "{}");
+        view = saved.view === "list" ? "list" : "grid";
+        if (saved.sort) filters.sort = saved.sort;
+      } catch {}
+      initializedSettings = false;
+      refresh(true);
+    });
     if (window === parent || !parent.dowlitShell) startLocalProcessing();
     setInterval(() => {
       if (document.visibilityState === "visible") refresh();
@@ -2731,3 +2817,5 @@ async function init() {
   }
 }
 init().catch(showError);
+
+watchProfiles();

@@ -2,6 +2,9 @@ import { db } from "./db.js";
 import { isMp3, numberedMp3, formatFilenameTemplate } from "./core.js";
 import { prepareDownloadAudio } from "./download-tags.js";
 import { compareMp3Archive, writeMp3Entry } from "./mp3-quality.js";
+import { inspectMp3 } from "./mp3-health.js";
+import { checkBookFormat } from "./download-validation.js";
+import { extractMp3Blob, mp3Folder } from "./zip-tracks.js";
 import { bestCover } from "./cover-source.js";
 
 // A book can occupy several queue slots. They share the ZIP, progress and
@@ -22,20 +25,82 @@ export function cachedCover(id, url, fetchImpl) {
   }
   return art.get(key);
 }
-export async function finishAudio(job, blob, { signal, fetchImpl, source }) {
+export async function finishAudio(
+  job,
+  blob,
+  { signal, fetchImpl, source, alternative },
+) {
   const audio = job.audio;
+  let healthWarning = "",
+    health;
+  if (isMp3(job.format)) {
+    // Catalogues sometimes describe the damaged file exactly. Verify frame
+    // boundaries even when both reported lengths agree with the download.
+    health = await inspectMp3(blob, { signal });
+    if (health.status !== "ok") {
+      healthWarning = health.reason || "Не удалось подтвердить целостность MP3";
+      if (
+        alternative &&
+        alternative.track.bitrate >= (health.bitrate || 0) &&
+        alternative.track.channels >= (health.channels || 0) &&
+        alternative.track.sampleRate >= (health.sampleRate || 0)
+      ) {
+        try {
+          const candidate = await extractMp3Blob(
+            alternative.archive,
+            alternative.track,
+            { signal },
+          );
+          const verified = await inspectMp3(candidate, { signal });
+          if (verified.status === "ok") {
+            blob = candidate;
+            health = verified;
+            source = alternative;
+            healthWarning = "";
+          }
+        } catch {
+          signal?.throwIfAborted();
+          // An unavailable alternative must not cost us the only copy.
+        }
+      }
+    }
+  } else if (["m4a", "m4b"].includes(job.format)) {
+    const valid = await checkBookFormat(blob, job.format, signal).catch(
+      () => false,
+    );
+    signal?.throwIfAborted();
+    if (!valid)
+      healthWarning =
+        "Не удалось подтвердить целостность " + job.format.toUpperCase();
+  }
   const cover =
-    audio.writeTags && audio.coverUrl
+    !healthWarning && audio.writeTags && audio.coverUrl
       ? await cachedCover(job.bookId, audio.coverUrl, fetchImpl).catch(
           () => null,
         )
       : null;
   const data = await prepareDownloadAudio(blob, {
     ...audio,
+    writeTags: !healthWarning && audio.writeTags,
     format: job.format,
     cover,
     signal,
   });
+  // Accept rewritten tags only when the complete MPEG payload still matches.
+  // On a failed edit the original download is preferable to silent damage.
+  if (data.changed && health) {
+    const tagged = await inspectMp3(data.blob, { signal });
+    if (
+      tagged.status !== "ok" ||
+      !health.audio ||
+      tagged.audio !== health.audio
+    ) {
+      data.blob = blob;
+      data.changed = false;
+      data.warning =
+        "Проверка после записи тегов не пройдена. Сохранён оригинал.";
+    }
+  }
   const details = {
     chapter: data.chapter,
     audioSource: source?.track ? "zip" : "direct",
@@ -44,11 +109,14 @@ export async function finishAudio(job, blob, { signal, fetchImpl, source }) {
     bitrate: source?.track?.bitrate,
     tagsChanged: data.changed,
     tagWarning: data.warning,
+    healthWarning,
+    recovered: !!source?.recovered,
   };
   let path = job.folderPath || job.path;
   if (isMp3(job.format)) {
     const components = path.split("/");
-    if (source?.track) components[components.length - 2] = source.outputFormat;
+    if (source?.track && components.length > 1)
+      components[components.length - 2] = source.outputFormat;
     if (!audio.template)
       components[components.length - 1] = numberedMp3(
         audio.track,
@@ -86,7 +154,8 @@ async function review(job, database, access, signal, notify) {
     throw Error("План проверки MP3 изменился. Обновите список загрузок.");
   const resultKey = "result:" + key;
   const saved = await database.get("meta", resultKey);
-  if (saved && !saved.useArchive && !recipe.requiredFormat) return saved;
+  if (saved && !saved.useArchive && !recipe.requiredFormat && !saved.recovery)
+    return saved;
   let result, archive;
   try {
     archive = await access.stage(recipe.archive, signal, (p) =>
@@ -96,24 +165,50 @@ async function review(job, database, access, signal, notify) {
         total: p.totalBytes,
       }),
     );
-    result =
-      saved ||
-      (await compareMp3Archive(archive, recipe.tracks, {
-        signal,
-        onProgress: (p) =>
-          notify({
-            stage: "Сравниваем дорожки",
-            done: p.bytes,
-            total: p.totalBytes,
-          }),
-      }));
-    if (result.useArchive) {
-      const rates = new Set(result.tracks.map((t) => t.bitrate));
-      result.outputFormat =
-        rates.size === 1 && result.tracks.every((t) => t.constant)
-          ? "mp3-" + result.tracks[0].bitrate
-          : "mp3-vbr";
-    }
+    result = await compareMp3Archive(archive, recipe.tracks, {
+      signal,
+      onProgress: (p) =>
+        notify({
+          stage: "Сравниваем дорожки",
+          done: p.bytes,
+          total: p.totalBytes,
+        }),
+    });
+    if (
+      saved?.useArchive &&
+      (!result.useArchive ||
+        saved.tracks.some(
+          (track, i) =>
+            result.tracks[i]?.crc !== track.crc ||
+            result.tracks[i]?.size !== track.size,
+        ))
+    )
+      throw Error(
+        "Версия MP3 в ZIP изменилась. Проверьте сохранённые дорожки перед докачкой.",
+      );
+    // Keep a strictly matched, verified second copy available until all
+    // original MP3s have passed inspection. Never pair by position alone.
+    result.recovery =
+      !result.useArchive &&
+      !!result.tracks?.length &&
+      result.tracks.length === recipe.tracks.length &&
+      result.tracks.every((track, i) => {
+        const direct = recipe.tracks[i];
+        const seconds = Number(direct.seconds);
+        const rate =
+          Number(direct.bitrate) ||
+          Number(/^mp3-(\d+)$/i.exec(direct.format)?.[1]);
+        const bitrate = rate >= 8000 ? rate / 1000 : rate;
+        return (
+          seconds > 0 &&
+          Math.abs(seconds - track.seconds) <= 1.05 &&
+          track.bitrate >= bitrate &&
+          track.sampleRate >= (direct.sampleRate || 0) &&
+          track.channels >= (direct.channels || 0)
+        );
+      });
+    if (result.useArchive || result.recovery)
+      result.outputFormat = mp3Folder(result.tracks);
   } catch (error) {
     signal.throwIfAborted();
     if (
@@ -141,7 +236,7 @@ async function review(job, database, access, signal, notify) {
       folderRootId: job.folderRootId,
       key: resultKey,
     });
-  if (!result.useArchive) {
+  if (!result.useArchive && !result.recovery) {
     await access.discard(recipe.archive).catch(() => {});
     return result;
   }
@@ -197,7 +292,21 @@ export async function selectAudioSource(
       signal?.addEventListener("abort", stop, { once: true });
     });
     const result = await Promise.race([op.promise, abort]);
-    if (!result.useArchive) return { reason: result.reason };
+    if (!result.useArchive) {
+      const choice = { reason: result.reason };
+      if (result.recovery && result.tracks[job.archiveIndex])
+        choice.alternative = {
+          track: result.tracks[job.archiveIndex],
+          archive: result.archive,
+          // Folder membership keeps the chapter in sequence. The measured
+          // bitrate is retained independently on the catalogue row.
+          outputFormat: job.format,
+          reason:
+            "Отдельная дорожка не прошла проверку. Сохранена проверенная копия из ZIP",
+          recovered: true,
+        };
+      return choice;
+    }
     const track = result.tracks[job.archiveIndex];
     if (!track) throw Error("Нет соответствующей дорожки в архиве");
     return {

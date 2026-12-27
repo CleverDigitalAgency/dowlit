@@ -1,3 +1,4 @@
+import { attachProfile, savePortable } from "./portable-client.js";
 // The cabinet is a view of the existing local file index and player editions.
 // No network requests, credentials, synthetic entries or separate playback state.
 import { applyBookInfo, localCover } from "./book-info.js";
@@ -6,6 +7,7 @@ import { db } from "./db.js";
 import { linkedBooks, narratorList } from "./audio-index.js";
 import {
   getLibraryDirectoryById,
+  isLibrarySystemPath,
   applyRenames,
   resolveFile,
   scanDirectory,
@@ -13,6 +15,7 @@ import {
   withLibraryLock,
 } from "./local-files.js";
 import {
+  finishCatalogImport,
   indexLibrary,
   listEditions,
   getCatalogStatus,
@@ -371,7 +374,8 @@ async function includeSidecars(root, rows, downloads, signal) {
 // Files and the cabinet must publish the same portable audio and reading data.
 // Both callers pass the completed scan and its matching directory handle.
 export async function indexFolder(rootId, root, rows, config = {}) {
-  const index = await indexLibrary(rootId, rows, config);
+  const importToken = crypto.randomUUID();
+  const index = await indexLibrary(rootId, rows, { ...config, importToken });
   if (index.options.portable && !index.blocked) {
     config.signal?.throwIfAborted();
     const readable = rows.filter((file) =>
@@ -381,6 +385,10 @@ export async function indexFolder(rootId, root, rows, config = {}) {
       const { warning } = await syncReading(rootId, root, readable);
       if (warning)
         index.warning = [index.warning, warning].filter(Boolean).join(" ");
+    }
+    if (index.needsScan) {
+      await finishCatalogImport(rootId, importToken);
+      index.needsScan = false;
     }
   }
   return index;
@@ -401,6 +409,7 @@ export async function scanFolder(
   } = {},
 ) {
   const scan = async () => {
+    if (options?.portable !== false) await attachProfile(rootId);
     let rows = await scanDirectory(root, { signal, onProgress });
     const downloads = await downloadsAt(rootId);
     let identity = await reconcileFiles(rootId, root, rows, {
@@ -480,6 +489,11 @@ export async function scanFolder(
       options,
       renames: moves,
     });
+    if (index.options.portable && !index.blocked) {
+      // A previously disabled library becomes eligible only after the scan.
+      if (options?.portable) await attachProfile(rootId);
+      warnings.push(await savePortable(rootId));
+    }
     const warning =
       [...new Set([...warnings, index.warning].filter(Boolean))].join(" ") ||
       undefined;
@@ -610,12 +624,18 @@ export async function loadCabinet(
   const cached =
     !rescan && !options && (await db.get("meta", "local-index:" + rootId));
   const audioIndex = cached && (await db.get("meta", "audio-index:" + rootId));
+  // An unchanged pre-upgrade inventory can still lack the on-disk catalog,
+  // positions and bookmarks. Publish them on the first load after migration.
+  const catalog = cached && (await getCatalogStatus(rootId));
   let snapshot;
   let downloads = cached && (await downloadsAt(rootId));
   if (
     cached &&
+    !catalog.needsScan &&
     cached.files.every(
-      (f) => !["text", "audio", "archive"].includes(f.kind) || f.localId,
+      (f) =>
+        !isLibrarySystemPath(f.path) &&
+        (!["text", "audio", "archive"].includes(f.kind) || f.localId),
     ) &&
     !newDownloads(cached, downloads) &&
     matchingInventory(audioIndex, cached.files)
@@ -624,7 +644,7 @@ export async function loadCabinet(
       ...cached,
       missing: (await cachedInventory(rootId)).missing,
       editions: await listEditions({ rootId }),
-      ...(await getCatalogStatus(rootId)),
+      ...catalog,
     };
   } else {
     snapshot = await scanFolder(rootId, root, {

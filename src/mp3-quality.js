@@ -10,11 +10,58 @@ const abort = (signal) => {
     throw signal.reason || new DOMException("Проверка отменена", "AbortError");
 };
 
-// Read frame boundaries, not a sample of the start of a track. In particular, a
-// VBR file's first frame may carry a Xing header at a completely different rate.
-// Only ten header bytes survive between chunks. Large ID3 images are skipped.
+// Read only Layer III frame headers at exact boundaries. This helper is
+// shared with the recovery preview, which must validate every following frame.
+export function mpegFrame(bytes, start = 0) {
+  if (start + 4 > bytes.length || bytes[start] !== 255) return;
+  const b = bytes[start + 1],
+    c = bytes[start + 2],
+    d = bytes[start + 3];
+  const version = (b >> 3) & 3;
+  const bitrate = (version === 3 ? MPEG1 : MPEG2)[c >> 4];
+  const sampleRate =
+    [44100, 48000, 32000][(c >> 2) & 3] /
+    (version === 3 ? 1 : version === 2 ? 2 : 4);
+  if (
+    (b & 0xe6) !== 0xe2 ||
+    version === 1 ||
+    !bitrate ||
+    !sampleRate ||
+    (d & 3) === 2
+  )
+    return;
+  const channels = d >> 6 === 3 ? 1 : 2;
+  const samples = version === 3 ? 1152 : 576;
+  const length =
+    Math.floor((samples * 125 * bitrate) / sampleRate) + ((c >> 1) & 1);
+  return { length, bitrate, sampleRate, samples, channels };
+}
+
+// Info/Xing is optional. When present, an intact final frame alone isn't
+// sufficient evidence that an encoder's advertised audio is all there.
+export function xingInfo(bytes, start = 0) {
+  const frame = mpegFrame(bytes, start);
+  if (!frame) return;
+  const mono = frame.channels === 1;
+  const side = frame.samples === 1152 ? (mono ? 17 : 32) : mono ? 9 : 17;
+  const pos = start + 4 + side;
+  if (pos + 16 > bytes.length || pos + 16 > start + frame.length) return;
+  const view = new DataView(bytes.buffer, bytes.byteOffset + pos, 16);
+  const label = view.getUint32(0);
+  if (label !== 0x496e666f && label !== 0x58696e67) return;
+  const flags = view.getUint32(4);
+  if (!flags || flags > 15) return;
+  const frames = flags & 1 ? view.getUint32(8) : 0;
+  const length = flags & 2 ? view.getUint32(flags & 1 ? 12 : 8) : 0;
+  return { frames, length };
+}
+
+// Only the first 52 bytes of each segment survive between chunks. A few
+// producers concatenate parts as MPEG + ID3v1 + ID3v2 + MPEG. Accept exactly
+// this bridge, never seek past arbitrary junk or a hole in the stream.
 export function mp3Meter(size) {
   const header = new Uint8Array(10);
+  const first = new Uint8Array(52);
   let used = 0,
     needed = 4,
     offset = 0,
@@ -26,20 +73,51 @@ export function mp3Meter(size) {
     channels = 0,
     firstBitrate = 0,
     constant = true;
+  let awaitingId3 = false,
+    segmentFrames = 0,
+    segmentStart = 0,
+    bridges = 0,
+    firstUsed = 0;
+  let audioOffset = 0,
+    hasFooter = false,
+    truncated = false,
+    initialTag = false;
+
+  function finishSegment(end) {
+    if (segmentFrames < 3) throw Error("Дорожка MP3 неполная");
+    const info = xingInfo(first.subarray(0, firstUsed));
+    if (!info) return;
+    if (
+      (info.length && info.length !== end - segmentStart) ||
+      (info.frames &&
+        info.frames !== segmentFrames &&
+        info.frames + 1 !== segmentFrames)
+    ) {
+      truncated =
+        info.length > end - segmentStart || info.frames > segmentFrames;
+      throw Error("Длина MP3 не совпадает с заголовком Info/Xing");
+    }
+  }
 
   function consumeHeader() {
-    if (
-      header[0] === 0x49 &&
-      header[1] === 0x44 &&
-      header[2] === 0x33 &&
-      !frames
-    ) {
+    const id3 = header[0] === 73 && header[1] === 68 && header[2] === 51;
+    if (awaitingId3 && !id3) throw Error("Не найден ID3v2 на стыке частей MP3");
+    if (id3 && (!frames || awaitingId3)) {
       if (needed === 4) {
         needed = 10;
         return;
       }
+      if (!frames) {
+        if (initialTag) throw Error("Повторный начальный тег ID3");
+        initialTag = true;
+      }
       const [version, , flags, a, b, c, d] = header.subarray(3);
-      if (version < 2 || version > 4 || (a | b | c | d) >= 128)
+      if (
+        version < 2 ||
+        version > 4 ||
+        (a | b | c | d) >= 128 ||
+        flags & (version === 2 ? 0x3f : version === 3 ? 0x1f : 0x0f)
+      )
         throw new Error("Неверный заголовок ID3");
       skip =
         (a << 21) +
@@ -47,52 +125,63 @@ export function mp3Meter(size) {
         (c << 7) +
         d +
         (version === 4 && flags & 16 ? 10 : 0);
-    } else if (
-      header[0] === 0x54 &&
-      header[1] === 0x41 &&
-      header[2] === 0x47 &&
-      size - offset === 124
-    ) {
-      skip = 124; // ID3v1
+      if (awaitingId3) {
+        if (!skip || offset + skip + 4 > size)
+          throw Error("Повреждённый стык частей MP3");
+        bridges++;
+        awaitingId3 = false;
+      }
+    } else if (header[0] === 84 && header[1] === 65 && header[2] === 71) {
+      finishSegment(offset - 4);
+      skip = 124;
+      hasFooter = size - offset === 124;
+      awaitingId3 = !hasFooter;
+      if (awaitingId3) segmentFrames = 0;
     } else {
-      const version = (header[1] >> 3) & 3;
-      const bitrate = (version === 3 ? MPEG1 : MPEG2)[header[2] >> 4];
-      const hz =
-        [44100, 48000, 32000][(header[2] >> 2) & 3] /
-        (version === 3 ? 1 : version === 2 ? 2 : 4);
-      const count = header[3] >> 6 === 3 ? 1 : 2;
+      const f = mpegFrame(header);
       if (
-        header[0] !== 255 ||
-        (header[1] & 0xe6) !== 0xe2 ||
-        version === 1 ||
-        !bitrate ||
-        !hz ||
-        (header[3] & 3) === 2 ||
-        (frames && (sampleRate !== hz || channels !== count))
+        !f ||
+        (frames && (sampleRate !== f.sampleRate || channels !== f.channels))
       )
         throw new Error("Не удалось подтвердить параметры MP3");
-      const duration = version === 3 ? 1152 : 576;
-      skip =
-        Math.floor((duration * 125 * bitrate) / hz) +
-        ((header[2] >> 1) & 1) -
-        4;
-      if (!frames) firstBitrate = bitrate;
-      else if (bitrate !== firstBitrate) constant = false;
+      if (!segmentFrames) {
+        segmentStart = offset - 4;
+        first.set(header.subarray(0, 4));
+        firstUsed = 4;
+        if (!frames) audioOffset = segmentStart;
+      }
+      skip = f.length - 4;
+      if (!frames) firstBitrate = f.bitrate;
+      else if (f.bitrate !== firstBitrate) constant = false;
+      segmentFrames++;
       frames++;
-      samples += duration;
-      rates += bitrate;
-      sampleRate = hz;
-      channels = count;
+      samples += f.samples;
+      rates += f.bitrate;
+      sampleRate = f.sampleRate;
+      channels = f.channels;
     }
     used = 0;
     needed = 4;
   }
-
+  function parameters() {
+    return {
+      bitrate: frames ? Math.round(rates / frames) : 0,
+      constant,
+      seconds: sampleRate ? samples / sampleRate : 0,
+      sampleRate,
+      channels,
+    };
+  }
   return {
     push(data) {
-      for (let pos = 0; pos < data.length; ) {
+      for (let pos = 0; pos < data.length;) {
         if (skip) {
           const count = Math.min(data.length - pos, skip);
+          if (segmentFrames === 1 && firstUsed < first.length) {
+            const take = Math.min(count, first.length - firstUsed);
+            first.set(data.subarray(pos, pos + take), firstUsed);
+            firstUsed += take;
+          }
           offset += count;
           pos += count;
           skip -= count;
@@ -105,16 +194,25 @@ export function mp3Meter(size) {
         }
       }
     },
-    result() {
-      if (frames < 3 || used || skip || offset !== size)
-        throw new Error("Дорожка MP3 неполная");
+    state() {
+      const params = parameters();
+      if (offset === size && skip && segmentFrames && !hasFooter)
+        params.seconds =
+          (samples - (sampleRate >= 32000 ? 1152 : 576)) / sampleRate;
       return {
-        bitrate: Math.round(rates / frames),
-        constant,
-        seconds: samples / sampleRate,
-        sampleRate,
-        channels,
+        ...params,
+        frames,
+        bridges,
+        offset: audioOffset,
+        position: offset - used,
+        truncated: truncated || (offset === size && (skip > 0 || used > 0)),
       };
+    },
+    result() {
+      if (frames < 3 || used || skip || offset !== size || awaitingId3)
+        throw Error("Дорожка MP3 неполная");
+      if (!hasFooter) finishSegment(size);
+      return parameters();
     },
   };
 }
@@ -139,9 +237,12 @@ async function directQuality(file, signal) {
   // establish quality. A large embedded image can make the estimate unreliable.
   const provided = Number(file.seconds) > 0;
   const seconds = provided ? Number(file.seconds) : file.size / (125 * bitrate);
-  if (
-    !(bitrate > 0 && bitrate <= 320 && seconds > 0 && Number.isFinite(seconds))
-  )
+  if (!(
+    bitrate > 0 &&
+    bitrate <= 320 &&
+    seconds > 0 &&
+    Number.isFinite(seconds)
+  ))
     throw new Error(
       "Недостаточно данных для сравнения длительности или битрейта",
     );

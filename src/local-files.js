@@ -1,5 +1,7 @@
 import { db } from "./db.js";
 import { readMetadata, writeMetadata } from "./metadata.js";
+import { isLibrarySystemPath } from "./metadata-common.js";
+export { isLibrarySystemPath };
 
 const ROOT_KEY = "local-library-root";
 const rootIdentifiers = new WeakMap();
@@ -120,7 +122,15 @@ export async function chooseLibraryDirectory({ activate = true } = {}) {
     mode: "readwrite",
     id: "dowlit-library",
   });
-  return registryAccess(() => registerDirectory(handle, activate));
+  await registryAccess(() => registerDirectory(handle, activate));
+  if (globalThis.chrome?.runtime?.id && typeof window !== "undefined") {
+    const { attachProfile, savePortable } =
+      await import("./portable-client.js");
+    const rootId = getLibraryRootId(handle);
+    await attachProfile(rootId);
+    await savePortable(rootId);
+  }
+  return handle;
 }
 function registryAccess(fn) {
   return globalThis.navigator?.locks
@@ -340,18 +350,20 @@ export async function scanDirectory(
 ) {
   const rows = [];
   let visited = 0;
-  async function walk(dir, path, inherited, depth) {
+  async function walk(dir, path, inherited, depth, manifestBase) {
     stop(signal);
     if (depth > maxDepth)
       throw new Error(`Слишком глубокая структура папок: ${path}`);
     const entries = [];
     for await (const pair of dir.entries()) {
       stop(signal);
+      if (INTERNAL.has(pair[0].toLowerCase()) || isLibrarySystemPath(pair[0]))
+        continue;
       if (++visited > maxFiles * 2)
         throw new Error(
           "В библиотеке слишком много записей для одного сканирования",
         );
-      if (!INTERNAL.has(pair[0].toLowerCase())) entries.push(pair);
+      entries.push(pair);
     }
     entries.sort(([a], [b]) => a.localeCompare(b));
     let meta = inherited;
@@ -359,6 +371,7 @@ export async function scanDirectory(
       ([name, h]) => name === "book.json" && h.kind === "file",
     );
     if (metadata) {
+      manifestBase = path;
       try {
         const file = await metadata[1].getFile();
         if (file.size <= 1024 * 1024) {
@@ -374,7 +387,7 @@ export async function scanDirectory(
       stop(signal);
       const current = path ? `${path}/${name}` : name;
       if (handle.kind === "directory") {
-        await walk(handle, current, meta, depth + 1);
+        await walk(handle, current, meta, depth + 1, manifestBase);
         continue;
       }
       if (
@@ -393,6 +406,7 @@ export async function scanDirectory(
         extension,
         kind: fileKind(extension),
         ...meta,
+        ...(manifestBase !== undefined ? { manifestBase } : {}),
         bookId: meta.bookId || /\[(\d+)\]/.exec(name)?.[1],
         handle,
         relativeDirectory: path,
@@ -567,13 +581,13 @@ async function freshFile(root, path) {
     throw new Error(`Целевой файл появился во время операции: ${path}`);
   return handle;
 }
-async function removePath(root, path, handle, snapshot, signal) {
+export async function removePath(root, path, handle, snapshot, signal) {
   const { directory, name } = await ensureParentDirectory(root, path);
   if (snapshot) await unchanged(root, path, handle, snapshot);
   stop(signal);
   await directory.removeEntry(name);
 }
-async function backupFile(
+export async function backupFile(
   root,
   path,
   file,
@@ -630,7 +644,13 @@ export async function writeFileSafely(
   root,
   path,
   blob,
-  { backup = true, overwrite = true, signal, alreadyLocked = false } = {},
+  {
+    backup = true,
+    overwrite = true,
+    signal,
+    alreadyLocked = false,
+    expected,
+  } = {},
 ) {
   validateRelativePath(path);
   const action = async () => {
@@ -639,6 +659,7 @@ export async function writeFileSafely(
       handle,
       backupInfo;
     const present = await pathExists(root, path);
+    if (expected) await unchanged(root, path, expected.handle, expected.file);
     if (present && !overwrite) throw new Error(`Файл уже существует: ${path}`);
     if (present) {
       handle = await resolveFile(root, path);
@@ -676,7 +697,7 @@ export async function writeFileSafely(
 
 // Confirm that a file still denotes the same path and version. A handle can
 // outlive a move or deletion, so checking handle.getFile() alone isn't enough.
-async function unchanged(root, path, handle, snapshot) {
+export async function unchanged(root, path, handle, snapshot) {
   const current = await resolveFile(root, path);
   const file = await current.getFile();
   if (
@@ -690,7 +711,7 @@ async function unchanged(root, path, handle, snapshot) {
   return file;
 }
 
-async function verifyTags(blob, changes, filename) {
+export async function verifyTags(blob, changes, filename) {
   const result = await readMetadata(blob, { filename });
   if (!result.editable)
     throw new Error(

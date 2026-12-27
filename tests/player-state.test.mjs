@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  groupPlayerEditions,
   normalizeProgress,
   orderedTracks,
   listened,
@@ -22,6 +23,36 @@ const edition = {
   ],
 };
 const place = (trackId, position) => ({ trackId, position });
+
+test("the player groups formats without mixing folders, manual editions or playback state", () => {
+  const recording = (id, path, props = {}) => {
+    const item = {
+      id,
+      rootId: "library",
+      bookId: "112",
+      title: "Дорога",
+      tracks: [{ id, path }],
+      ...props,
+    };
+    item.progress = normalizeProgress(item);
+    return item;
+  };
+  const mp3 = recording("a", "Треки/01.mp3");
+  const m4b = recording("b", "Книга.m4b");
+  const other = recording("b", "Книга.m4b", { rootId: "backup" });
+  const split = recording("c", "Приложение.mp3", { manualTitle: "Отдельно" });
+  const all = [mp3, m4b, other, split];
+  assert.deepEqual(groupPlayerEditions(all), [[mp3, m4b], [other], [split]]);
+  mp3.progress.updatedAt = 123;
+  const [variants] = groupPlayerEditions(all);
+  assert.equal(variants[0], mp3);
+  assert.equal(variants[1], m4b);
+  assert.equal(m4b.progress.updatedAt, 0);
+  const loose = recording("d", "Море/Море.m4b", { bookId: "local:1" });
+  const chapters = recording("e", "Море/MP3/01.mp3", { bookId: "local:2" });
+  chapters.tracks.push({ id: "f", path: "Море/MP3/02.mp3" });
+  assert.deepEqual(groupPlayerEditions([loose, chapters]), [[chapters, loose]]);
+});
 
 test("seeking skips unheard ranges, and filling the gap counts only once", () => {
   const s = normalizeProgress(edition);

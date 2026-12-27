@@ -39,7 +39,7 @@ async function start() {
     if (m.type() === "error") console.error(m.text().slice(0, 200));
   });
   await p.goto(
-    "chrome-extension://" + new URL(sw.url()).host + "/src/cabinet.html",
+    "chrome-extension://" + new URL(sw.url()).host + "/src/cabinet.html#cabinet",
   );
 }
 async function screenshot(name) {

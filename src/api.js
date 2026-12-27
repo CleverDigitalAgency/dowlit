@@ -99,6 +99,7 @@ async function mainWorldRequest(url, timeoutMs) {
         if (sid) headers["Session-Id"] = sid;
         const response = await fetch(requestUrl, {
           headers,
+          cache: "no-store",
           credentials: "include",
           redirect: "error",
           signal: controller.signal,
@@ -175,6 +176,7 @@ export function createApiClient({
         try {
           const response = await fetchImpl(url, {
             method: "GET",
+            cache: "no-store",
             credentials: "include",
             redirect: "error",
             signal: controller.signal,

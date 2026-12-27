@@ -5,6 +5,7 @@ import { scanDirectory, validateRelativePath } from "../src/local-files.js";
 import { buildIndex, groupTracks } from "../src/audio-index.js";
 import { writeMetadata } from "../src/metadata.js";
 import {
+  getCatalogStatus,
   getProgress,
   indexLibrary,
   listEditions,
@@ -77,6 +78,164 @@ async function save(edition, position, resolve = false) {
     resolve,
   });
 }
+test("legacy system tracks do not reappear in a new profile or steal a real missing chapter's position", async (t) => {
+  const { root, scan, connect, meta } = fixture(t);
+  connect("old");
+  await seed(root, "Book/01.mp3", "one");
+  await seed(root, "Book/02.mp3", "two");
+  await seed(root, "Book/._02.mp3", "metadata");
+  const [edition] = (await scan("old")).editions;
+  const id = edition.tracks[1].id;
+  const path = ".dowlit/catalog.json";
+  const catalog = JSON.parse(await read(root, path));
+  const ghost = {
+    ...catalog.files[1],
+    path: "Book/._02.mp3",
+    trackId: "a".repeat(64),
+  };
+  catalog.files.push(ghost);
+  await seed(root, path, JSON.stringify(catalog));
+  const stale = meta.get("audio-index:old");
+  stale.files.push(ghost);
+  const shadow = { id: ghost.trackId, path: ghost.path };
+  stale.editions[0].tracks.unshift(shadow);
+  await saveProgress(
+    edition,
+    {
+      ...state(edition, 19),
+      trackId: shadow.id,
+    },
+    { flush: true },
+  );
+  const [preview] = await listEditions({ rootId: "old" });
+  assert.equal(preview.tracks.length, 2);
+  assert.equal(preview.progress.trackId, id);
+  assert.equal(preview.progress.position, 0);
+
+  meta.clear();
+  connect("fresh");
+  for (let i = 0; i < 2; i++) {
+    const [recovered] = (await scan("fresh")).editions;
+    assert.equal(recovered.tracks.length, 2);
+    assert.equal(recovered.progress.trackId, id);
+    assert.equal(recovered.progress.position, 0);
+    assert.equal(recovered.progress.bookmarks[0].note, "note");
+    assert.equal(recovered.progress.history.length, 1);
+    assert.equal(recovered.missingTracks, undefined);
+  }
+  assert.equal(await read(root, ghost.path), "metadata");
+  const refreshed = JSON.parse(await read(root, path));
+  assert.deepEqual(refreshed.absent, []);
+  assert.equal(refreshed.files.length, 2);
+  connect("next");
+  const [next] = (await scan("next")).editions;
+  assert.equal(next.progress.trackId, id);
+  assert.equal(next.progress.position, 0);
+  const [real] = await listEditions({ rootId: "fresh" });
+  await save(real, 42);
+  await (await root.getDirectoryHandle("Book")).removeEntry("01.mp3");
+  const [missing] = (await scan("fresh")).editions;
+  assert.deepEqual(missing.missingTracks, [
+    { id: real.tracks[0].id, name: "01.mp3" },
+  ]);
+  assert.equal(missing.progress.trackId, real.tracks[0].id);
+  assert.equal(missing.progress.position, 42);
+});
+
+test("first scan saves positions, bookmarks and listening history for a new profile without setup", async (t) => {
+  const { root, scan, connect, meta } = fixture(t);
+  connect("a");
+  await seed(root, "Book/01.mp3", "one");
+  assert.deepEqual((await getCatalogStatus("a")).options, portable);
+  const result = await scan("a");
+  assert.deepEqual(result.options, portable);
+  const [edition] = result.editions;
+  assert.equal((await save(edition, 12)).written, true);
+  meta.clear();
+  connect("new");
+  const restored = await scan("new");
+  assert.equal(restored.warning, undefined);
+  assert.equal(restored.needsScan, false);
+  const [book] = restored.editions;
+  assert.equal(book.id, edition.id);
+  assert.equal(book.progress.position, 12);
+  assert.equal(book.progress.speed, 1.25);
+  assert.equal(book.progress.bookmarks[0].note, "note");
+  assert.equal(book.progress.history[0].events[0].to, 8);
+  assert.equal(book.progress.completions[0], 12000);
+  assert.deepEqual(book.progress.coverage[book.tracks[0].id], [[0, 8]]);
+});
+
+test("a restored profile sets the first catalog ID and can keep history private", async (t) => {
+  const { root, scan, connect, meta } = fixture(t);
+  const libraryId = crypto.randomUUID();
+  connect("a");
+  meta.set("profile:a", { libraryId, history: false });
+  await seed(root, "01.mp3", "audio");
+  const options = { portable: true, history: false };
+  assert.deepEqual((await getCatalogStatus("a")).options, options);
+  const result = await scan("a");
+  assert.deepEqual(result.options, options);
+  assert.equal(
+    JSON.parse(await read(root, ".dowlit/catalog.json")).libraryId,
+    libraryId,
+  );
+  await save(result.editions[0], 42);
+  connect("b");
+  const restored = (await scan("b")).editions[0].progress;
+  assert.equal(restored.position, 42);
+  assert.equal(restored.history, undefined);
+  assert.deepEqual((await scan("a", portable)).options, portable);
+});
+
+test("swapping a restored folder before the first catalog scan blocks writes even on retry", async (t) => {
+  const { root, scan, connect, meta } = fixture(t);
+  connect("a");
+  await seed(root, "book/01.mp3", "one");
+  await scan("a");
+  const original = await read(root, ".dowlit/catalog.json");
+  meta.clear();
+  connect("b");
+  meta.set("profile:b", { libraryId: crypto.randomUUID() });
+  await seed(root, "book/02.mp3", "two");
+  for (let i = 0; i < 2; i++) {
+    const result = await scan("b");
+    assert.equal(result.blocked, true);
+    assert.ok((await save(result.editions[0], 17)).warning);
+    assert.equal(await read(root, ".dowlit/catalog.json"), original);
+    assert.equal(
+      (await paths(root)).some((path) => path.startsWith(".dowlit/progress/")),
+      false,
+    );
+  }
+});
+
+test("legacy browser-only positions migrate on scan and a subsequent opt-out survives upgrades", async (t) => {
+  const { root, scan, connect, meta } = fixture(t);
+  connect("old");
+  const disabled = { portable: false, history: false };
+  await seed(root, "Book/01.mp3", "one");
+  const [edition] = (await scan("old", disabled)).editions;
+  assert.equal((await save(edition, 42)).written, false);
+  assert.deepEqual((await scan("old")).options, disabled);
+  assert.deepEqual(await paths(root), ["Book/01.mp3"]);
+  delete meta.get("audio-config:old").portabilityVersion;
+  assert.equal((await getCatalogStatus("old")).needsScan, true);
+  assert.deepEqual((await scan("old")).options, portable);
+  connect("new");
+  const restored = (await scan("new")).editions[0].progress;
+  assert.equal(restored.position, 42);
+  assert.equal(restored.history[0].events[0].to, 8);
+  assert.equal(restored.bookmarks[0].note, "note");
+  await scan("old", disabled);
+  // The legacy format retained a revision after disabling an enabled folder.
+  delete meta.get("audio-config:old").portabilityVersion;
+  assert.equal((await getCatalogStatus("old")).needsScan, false);
+  assert.deepEqual((await scan("old")).options, disabled);
+  assert.equal((await save(edition, 56)).written, false);
+  assert.equal((await scan("new")).editions[0].progress.position, 42);
+});
+
 test("LitRes variants sorted naturally, ZIP archive excluded, nearest cover, tags and progress IDs survive rename", async (t) => {
   const { root, scan, connect } = fixture(t);
   connect("a");
@@ -95,7 +254,7 @@ test("LitRes variants sorted naturally, ZIP archive excluded, nearest cover, tag
     "Story [123]/book.json",
     JSON.stringify({ title: "Title", id: 123, authors: ["Author"] }),
   );
-  const { editions } = await scan("a");
+  const { editions } = await scan("a", { portable: false });
   assert.equal(editions.length, 4);
   const e = editions.find((e) => e.tracks.length === 2);
   assert.equal(e.coverPath, "Story [123]/cover.jpg");
@@ -165,7 +324,8 @@ test("portable catalog adopted after first browser-only scan; private history st
   assert.equal(stored.completions, undefined);
   assert.equal(stored.bookmarks[0].note, "note");
   assert.equal((await getProgress(edition)).history.length, 1);
-  assert.equal((await scan("b")).editions[0].progress, null);
+  const privateScan = await scan("b", { portable: false });
+  assert.equal(privateScan.editions[0].progress, null);
   assert.equal((await scan("b", portable)).editions[0].progress.position, 33);
   await scan("a", portable);
   assert.equal((await scan("b")).editions[0].progress.history.length, 1);

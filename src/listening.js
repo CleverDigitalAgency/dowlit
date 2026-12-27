@@ -1,5 +1,5 @@
 import { listEditions, getProgress } from "./audio-catalog.js";
-import { orderedTracks } from "./player-state.js";
+import { groupPlayerEditions, orderedTracks } from "./player-state.js";
 import { db } from "./db.js";
 import { getLibraryDirectoryById, resolveFile } from "./local-files.js";
 const el = (tag, css, label) => {
@@ -269,7 +269,9 @@ export function listening({ showError, demo = false }) {
       shelf.hidden = !v || !cards.children.length;
     },
     detail(container, book) {
-      for (const e of editions.filter((e) => e.bookId === String(book.id))) {
+      for (const [e] of groupPlayerEditions(
+        editions.filter((e) => e.bookId === String(book.id)),
+      )) {
         const line = el("div", "listen-detail");
         line.append(
           el("span", "", [e.version, e.rootName].join(" · ")),

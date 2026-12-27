@@ -353,7 +353,7 @@ try {
   page = await ctx.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(
-    "chrome-extension://" + new URL(worker.url()).host + "/src/cabinet.html",
+    "chrome-extension://" + new URL(worker.url()).host + "/src/cabinet.html#cabinet",
   );
   await page.evaluate(async (samples) => {
     const fs = await navigator.storage.getDirectory();

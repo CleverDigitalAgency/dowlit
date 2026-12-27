@@ -1,3 +1,4 @@
+import { watchProfiles } from "./portable-client.js";
 import { searchFilter, narratorCredit } from "./cabinet-shelves.js";
 import { coverForEdition } from "./cabinet-catalog.js";
 import { playbackPower } from "./power.js";
@@ -6,6 +7,7 @@ import { getLibraryDirectoryById, resolveFile } from "./local-files.js";
 import { readChapters } from "./chapters.js";
 import {
   normalizeProgress,
+  groupPlayerEditions,
   orderedTracks,
   bookTiming,
   playbackPlace,
@@ -90,6 +92,7 @@ function run(fn) {
 }
 let editions = [],
   edition = null,
+  unavailableId = "",
   tracks = [],
   chapters = [],
   track = null,
@@ -270,6 +273,25 @@ function detach() {
   audio.load();
   track = null;
 }
+function unavailable(dest, autoplay, message) {
+  const failed = edition;
+  unavailableId = identifier(failed);
+  const point = { trackId: dest.trackId, position: dest.position };
+  const preview = replay;
+  pause();
+  reset();
+  error(message, () => {
+    const retry = findEdition(failed);
+    if (!retry) return refresh();
+    return activate(retry, {
+      dest: point,
+      autoplay,
+      permission: true,
+      preview,
+    });
+  });
+  notify();
+}
 async function localFile(e, path, requestPermission = false) {
   const root = await getLibraryDirectoryById(e.rootId, { requestPermission });
   if (!root) throw new Error("Подключите папку заново.");
@@ -373,13 +395,16 @@ async function load(dest, autoplay = false, permission = false) {
     audio.playbackRate = state.speed;
     audio.currentTime = Math.min(audio.duration, dest.position);
     loaded = true;
+    if (unavailableId === identifier(edition)) unavailableId = "";
     if (!replay) Object.assign(state, place());
     if (pane === "chapters") renderContent();
     transport();
     if (autoplay && priorStops === sleepStops && !expireSleep()) await play();
   } catch (err) {
-    error("Не удалось открыть «" + track.path + "». " + err.message, () =>
-      load(dest, autoplay, true),
+    unavailable(
+      dest,
+      autoplay,
+      "Не удалось открыть «" + track.path + "». " + err.message,
     );
   }
 }
@@ -410,16 +435,9 @@ function syncEdition() {
   ]
     .filter(Boolean)
     .join(" · ");
-  const versions = editions.filter(
-    (e) =>
-      e === edition ||
-      (e.rootId === edition.rootId &&
-        ((e.bookId && e.bookId === edition.bookId) ||
-          (!e.bookId &&
-            !edition.bookId &&
-            e.title === edition.title &&
-            e.author === edition.author))),
-  );
+  const versions = groupPlayerEditions(editions).find((group) =>
+    group.includes(edition),
+  ) || [edition];
   $("edition").replaceChildren(
     ...versions.map((e) => new Option(label(e), e.id, false, e === edition)),
   );
@@ -437,6 +455,7 @@ async function activate(
     preview = null,
     keepPane = false,
     resolve = false,
+    permission = false,
   } = {},
 ) {
   if (!e || unlinked.has(e.rootId)) return;
@@ -452,6 +471,7 @@ async function activate(
   pausedAt = dest ? 0 : state.updatedAt;
   $("empty").hidden = true;
   $("layout").hidden = false;
+  $("layout").classList.remove("choosing");
   syncEdition();
   updatePreview();
   if (!keepPane) {
@@ -462,7 +482,8 @@ async function activate(
   }
   renderPane();
   const conflicts = !resolve && !preview && e.conflicts?.length;
-  await load(dest || state, autoplay && !conflicts);
+  await load(dest || state, autoplay && !conflicts, permission);
+  if (!edition) return;
   if (loaded) probeDurations(e, token);
   if (conflicts) showConflicts();
 }
@@ -522,7 +543,7 @@ function updatePreview() {
       describe(replay.origin, replay.origin.progress);
 }
 async function preview(e, dest, end = null) {
-  const origin = replay?.origin || edition;
+  const origin = replay?.origin || edition || e;
   const resume = replay?.resume ?? !audio.paused;
   await activate(e, {
     dest,
@@ -761,12 +782,16 @@ audio.addEventListener("play", () => {
   if (loaded) transport();
 });
 audio.addEventListener("error", () => {
-  if (loaded) {
-    pause();
-    error("Воспроизведение прервалось. Проверьте доступ к папке и файл.", () =>
-      load(place(), true, true),
-    );
-  }
+  if (!loaded) return;
+  const failed = track;
+  run(() => {
+    if (loaded && failed === track && audio.error)
+      unavailable(
+        place(),
+        true,
+        "Воспроизведение прервалось. Проверьте доступ к папке и файл.",
+      );
+  });
 });
 audio.addEventListener("ended", () =>
   run(async () => {
@@ -780,6 +805,7 @@ audio.addEventListener("ended", () =>
     if (next) {
       pausedAt = 0;
       await load({ trackId: next.id, position: 0 }, !stop);
+      if (!edition) return;
     } else if (!edition.missingTracks?.length && heardAll(tracks, state))
       finish(state);
     touched = true;
@@ -825,6 +851,7 @@ $("preferences").querySelector("form").onsubmit = () => {
     rewind: $("rewind").checked,
   };
   localStorage.setItem("player-settings", JSON.stringify(prefs));
+  window.dispatchEvent(new Event("dowlit-ui-change"));
   setIntervals();
   notify();
 };
@@ -988,9 +1015,12 @@ window.addEventListener("keydown", (e) => {
 const toolbar = $("toolbar"),
   content = $("content");
 function setPane(name) {
-  pane = name;
+  pane = !edition && name !== "history" ? "books" : name;
   limit = 100;
-  if (name === "history") focusBook = null;
+  if (name === "history") {
+    focusBook = null;
+    if (!edition) historyScope = "all";
+  }
   if (name !== "chapters") ordering = false;
   search = filter = "";
   renderPane();
@@ -1034,7 +1064,14 @@ function filtered() {
     if (filter === "done" && !p.completedAt) return false;
     if (filter === "progress" && (!p.updatedAt || p.completedAt)) return false;
     if (filter === "again" && (p.run < 2 || p.completedAt)) return false;
-    return matches(e.title, e.author, e.narrator, e.searchTags, e.rootName);
+    return matches(
+      e.title,
+      e.author,
+      e.narrator,
+      e.searchTags,
+      e.rootName,
+      e.version,
+    );
   });
 }
 function showHistory(e) {
@@ -1076,7 +1113,8 @@ async function clearHistory(targets, session) {
   renderPane();
 }
 function renderPane() {
-  if (!edition) return;
+  if (!edition && !editions.length) return;
+  if (!edition && pane !== "history") pane = "books";
   for (const tab of $("tabs").children)
     tab.setAttribute("aria-current", tab.dataset.pane === pane);
   toolbar.replaceChildren();
@@ -1117,8 +1155,9 @@ function renderPane() {
     toolbar.append(el("strong", "На компьютере"), button("Обновить", refresh));
     filterbar();
   } else {
-    const e = focusBook || edition,
-      one = historyScope === "one";
+    const e = focusBook || edition;
+    if (!e) historyScope = "all";
+    const one = historyScope === "one";
     const scope = (s, name) =>
       choice(
         name,
@@ -1129,11 +1168,12 @@ function renderPane() {
         },
         s === historyScope,
       );
-    toolbar.append(
-      scope("one", same(e, edition) ? "Эта книга" : "Выбранная книга"),
-      scope("all", "Все книги"),
-    );
-    if (focusBook && !same(focusBook, edition))
+    if (e)
+      toolbar.append(
+        scope("one", same(e, edition) ? "Эта книга" : "Выбранная книга"),
+        scope("all", "Все книги"),
+      );
+    if (edition && focusBook && !same(focusBook, edition))
       toolbar.append(button("Текущая книга", () => showHistory(edition)));
     toolbar.append(
       button(
@@ -1266,26 +1306,52 @@ function renderBooks(historyOnly) {
         b.progress.updatedAt - a.progress.updatedAt ||
         a.title.localeCompare(b.title),
     );
-  page(list, (e) => {
-    const s = e.progress;
-    const status = s.completedAt
-      ? "Завершена"
-      : s.run > 1
-        ? "Проход " + s.run
-        : "";
-    const pos = s.updatedAt ? describe(e, s) : "";
-    const actions = entry(
-      e.title,
-      [e.author, narratorCredit(e.narrator), label(e), status, pos]
+  page(groupPlayerEditions(list), (group) => {
+    const actions = entry(group[0].title, "");
+    const version = el("select");
+    if (group.length > 1) {
+      const preferred = group.includes(edition)
+        ? edition
+        : group.find((e) => identifier(e) !== unavailableId);
+      version.setAttribute("aria-label", "Запись · " + group[0].title);
+      for (const e of group)
+        version.add(new Option(e.version, e.id, false, e === preferred));
+      actions.append(version);
+    }
+    const chosen = () => group[version.selectedIndex] || group[0];
+    const listen = button("", () => {
+      const recording = chosen();
+      return activate(recording, { autoplay: !recording.progress.completedAt });
+    });
+    const describeVersion = () => {
+      const e = chosen(),
+        s = e.progress;
+      const status = s.completedAt
+        ? "Завершена"
+        : s.run > 1
+          ? "Проход " + s.run
+          : "";
+      actions.parentElement.querySelector("strong").textContent = e.title;
+      actions.parentElement.querySelector("p").textContent = [
+        e.author,
+        narratorCredit(e.narrator),
+        group.length > 1 ? e.rootName : label(e),
+        status,
+        s.updatedAt ? describe(e, s) : "",
+      ]
         .filter(Boolean)
-        .join(" · "),
-    );
+        .join(" · ");
+      listen.textContent = s.completedAt
+        ? "Открыть"
+        : s.updatedAt
+          ? "▶ Продолжить"
+          : "▶ Слушать";
+    };
+    version.onchange = describeVersion;
+    describeVersion();
     actions.append(
-      button(
-        s.completedAt ? "Открыть" : s.updatedAt ? "▶ Продолжить" : "▶ Слушать",
-        () => activate(e, { autoplay: !s.completedAt }),
-      ),
-      button("История", () => showHistory(e)),
+      listen,
+      button("История", () => showHistory(chosen())),
     );
   });
 }
@@ -1376,7 +1442,7 @@ function renderTimeline() {
   });
 }
 function renderContent() {
-  if (!edition) return;
+  if (!edition && !editions.length) return;
   content.replaceChildren();
   if (pane === "chapters") renderChapters();
   else if (pane === "marks") renderMarks();
@@ -1443,6 +1509,13 @@ function missing(dest) {
     }),
   );
 }
+function showChooser() {
+  $("layout").hidden = !editions.length;
+  $("empty").hidden = !!editions.length;
+  $("layout").classList.add("choosing");
+  if (editions.length) renderPane();
+  else content.replaceChildren();
+}
 function reset() {
   revision++;
   detach();
@@ -1450,12 +1523,20 @@ function reset() {
   touched = pendingFlush = false;
   tracks = [];
   chapters = [];
+  pane = "books";
+  search = filter = "";
+  limit = 100;
+  ordering = false;
+  seekSlider = sliderChapter = null;
   if (coverURL) URL.revokeObjectURL(coverURL);
   coverURL = "";
+  $("cover").removeAttribute("src");
+  $("edition").replaceChildren();
+  $("title").textContent = $("author").textContent = "";
+  $("error").hidden = true;
   stopSleep();
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
-  $("layout").hidden = true;
-  $("empty").hidden = false;
+  showChooser();
   document.title = "dowlit · Плеер";
   if (navigator.mediaSession) navigator.mediaSession.metadata = null;
   transport();
@@ -1505,8 +1586,10 @@ async function refresh(request = null) {
         if (same(focusBook, edition)) focusBook = edition;
         if (replay) replay.origin = findEdition(replay.origin) || edition;
         syncEdition();
-        if (changed) await load(dest, playing);
-        else track = tracks.find((t) => t.id === track.id);
+        if (changed) {
+          await load(dest, playing);
+          if (!edition) return;
+        } else track = tracks.find((t) => t.id === track.id);
         if (loaded) probeDurations(edition, ++revision);
         updatePreview();
         renderPane();
@@ -1517,26 +1600,20 @@ async function refresh(request = null) {
   const target =
     request?.editionId &&
     findEdition({ id: request.editionId, rootId: request.rootId });
-  if (!edition && editions.length) {
-    const first =
-      target ||
-      [...editions].sort(
-        (a, b) => b.progress.updatedAt - a.progress.updatedAt,
-      )[0];
-    await activate(first);
-    if (!target && !first.progress.updatedAt) setPane("books");
-  }
-  if (!edition) reset();
+  // Opening the library or its history must not touch an audio file. A
+  // saved position can refer to a removed file or to an unplugged drive.
+  if (!edition) showChooser();
   if (request?.editionId && !target) {
     error(
       "Аудиоверсия не найдена. Просканируйте папку в разделе «На компьютере».",
     );
     return;
   }
-  if (edition && request?.action === "showHistory") showHistory(target || null);
+  if (editions.length && request?.action === "showHistory")
+    showHistory(target || null);
   if (target && request?.action === "play") {
-    if (!same(edition, target) || replay) await activate(target);
-    if ($("conflict-dialog").open) return;
+    if (!same(edition, target) || replay || !loaded) await activate(target);
+    if (!loaded || $("conflict-dialog").open) return;
     setPane("chapters");
     if (request.trackId && request.trackId !== track?.id)
       await seek({ trackId: request.trackId, position: 0 }, true);
@@ -1624,8 +1701,15 @@ const power = playbackPower(
 );
 
 $("power").onclick = () => power.toggle().catch(error);
+function refreshIntervals() {
+  prefs = readIntervals();
+  if (!$("preferences").open) setIntervals();
+  notify();
+}
+window.addEventListener("dowlit-preferences-restored", refreshIntervals);
 window.addEventListener("storage", (event) => {
   if (event.key === "player-awake") power.restore().catch(error);
+  if (event.key === "player-settings") refreshIntervals();
 });
 
 function reveal() {
@@ -1726,25 +1810,28 @@ async function chooseEdition(
   { rootId, trackId, play: autoplay = false } = {},
 ) {
   if (!id) throw new Error("Выберите аудиокнигу.");
-  if (!edition) await refresh({ editionId: id, rootId });
-  let item = editions.find(
-    (e) => e.id === id && (!rootId || e.rootId === rootId),
-  );
+  const match = (e) => e.id === id && (!rootId || e.rootId === rootId);
+  let item = editions.find(match);
   if (!item) {
     await refresh();
-    item = editions.find(
-      (e) => e.id === id && (!rootId || e.rootId === rootId),
-    );
+    item = editions.find(match);
   }
   if (!item) throw new Error("Аудиоверсия не найдена. Обновите папку.");
-  if (!same(edition, item) || replay || !loaded) await activate(item);
+  if (trackId && !item.tracks.some((t) => t.id === trackId))
+    throw new Error("Дорожка не найдена. Обновите папку.");
+  if (!same(edition, item) || replay || !loaded)
+    await activate(item, {
+      dest:
+        trackId && trackId !== item.progress.trackId
+          ? { trackId, position: 0 }
+          : undefined,
+    });
   if ($("conflict-dialog").open) {
     reveal();
     return;
   }
   if (trackId && trackId !== track?.id) {
-    if (!tracks.some((t) => t.id === trackId))
-      throw new Error("Дорожка не найдена. Обновите папку.");
+    checkLoaded();
     if (!autoplay && !audio.paused) await pause();
     await seek({ trackId, position: 0 }, autoplay);
   }
@@ -1757,6 +1844,12 @@ if (embedded) {
     ready,
     snapshot,
     focusOwner,
+    pausePlayback: () =>
+      owner
+        ? bridgeCommand(async () => {
+            if (loaded && !audio.paused) await pause();
+          })
+        : Promise.resolve(snapshot()),
     pauseForEdit: (rootId, paths) =>
       owner
         ? bridgeCommand(async () => {
@@ -1819,7 +1912,7 @@ if (embedded) {
     showPane: (name, target) =>
       bridgeCommand(async () => {
         if (!edition) await refresh();
-        if (!edition) return;
+        if (!editions.length) return;
         if (name === "history") {
           const e =
             target &&
@@ -1866,3 +1959,5 @@ if (embedded) {
     })
     .catch(error);
 }
+
+watchProfiles();

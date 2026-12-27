@@ -1,3 +1,5 @@
+import { isLibrarySystemPath, isNarratorTag } from "../metadata-common.js";
+
 /** Offline audio engine shared by the transport, tonearm and chapter dialog.
  * Only positions and player settings are persisted. The media source is always
  * a bundled data URL or a user-selected file, never a remote URL.
@@ -40,6 +42,9 @@ export function createPlayer({ onChange = () => {}, onError = () => {} } = {}) {
   function write(key, value) {
     try {
       localStorage.setItem(prefix + key, JSON.stringify(value));
+      window.dispatchEvent(
+        new CustomEvent("dowlit-ui-change", { detail: { key: prefix + key } }),
+      );
     } catch {
       if (!warned) {
         warned = true;
@@ -142,6 +147,7 @@ export function createPlayer({ onChange = () => {}, onError = () => {} } = {}) {
       error?.name === "NotAllowedError"
         ? "Для воспроизведения нажмите кнопку «Слушать»."
         : "Не удалось воспроизвести главу. Проверьте формат файла или выберите другую дорожку.",
+      error?.name === "NotAllowedError" ? null : book,
     );
   }
   function startAudio() {
@@ -539,6 +545,15 @@ async function sidecar(file) {
           : "",
       title: clean(data?.title),
       authors: labels(people, true),
+      reader: labels(
+        data?.narrators ??
+          data?.narrator ??
+          data?.readers ??
+          data?.reader ??
+          []
+            .concat(data?.persons ?? [])
+            .filter((p) => p?.role === "reader" || p?.role === "narrator"),
+      ).join(", "),
       seriesNames: labels(
         data?.series ??
           data?.seriesNames ??
@@ -579,7 +594,7 @@ async function id3(file) {
     TPE1: "artist",
     TPE2: "albumArtist",
   };
-  for (let start = 0; start + 10 < length; ) {
+  for (let start = 0; start + 10 < length;) {
     const type = String.fromCharCode(...bytes.slice(start, start + 4));
     const offset = start + 10,
       end = offset + size(bytes, start + 4, head[3] === 4);
@@ -605,6 +620,8 @@ async function id3(file) {
       if (type === "TXXX") {
         if (/^series$/i.test(values[0]))
           (fields.series ??= []).push(...values.slice(1));
+        else if (isNarratorTag(values[0]))
+          (fields.narrators ??= []).push(...values.slice(1));
       } else if (type === "TPE1" || type === "TPE2") {
         (fields[names[type]] ??= []).push(...values);
       } else fields[names[type]] = values[0];
@@ -636,6 +653,24 @@ const fileTitle = (file) =>
   clean(stemOf(file.name).replace(/\s*\[[^\]]+-[\da-f]{8}\]$/i, "")) ||
   file.name;
 
+// Keep the directory and the full basename as evidence. Two unrelated
+// editions can share a display title, especially after metadata cleanup.
+function looseDocument(file) {
+  const path = pathOf(file);
+  const suffix = /\.(a[46]\.pdf|ios\.epub)$/i.exec(file.name)?.[1];
+  const stem = suffix ? file.name.slice(0, -suffix.length - 1) : stemOf(path);
+  const format = !suffix
+    ? extension(file).toUpperCase()
+    : /^ios/i.test(suffix)
+      ? "EPUB · iOS"
+      : "PDF · " + suffix.slice(0, 2).toUpperCase();
+  return {
+    key: "document:" + JSON.stringify([parentOf(path), folded(stem)]),
+    title: suffix ? clean(stem) : fileTitle(file),
+    format,
+  };
+}
+
 // Backups use Title/book.json alongside one subfolder per format.
 // Require the nearest sidecar, a matching ID and a known format folder,
 // never a title match between directories. The two media stay independent.
@@ -655,8 +690,14 @@ async function backupVariant(files, notes) {
   const folder = folded(baseOf(formatDir));
   let format = ext.toUpperCase();
   if (direct) {
-    if (!data.title || folded(fileTitle(files[0])) !== folded(data.title))
+    const document =
+      !supportedAudio.test(files[0].name) && looseDocument(files[0]);
+    if (
+      !data.title ||
+      folded(document?.title || fileTitle(files[0])) !== folded(data.title)
+    )
       return;
+    if (document) format = document.format;
   } else if (unpacked) {
     if (folder !== (ext === "mp3" ? "mp3-zip" : ext + ".zip")) return;
     format += " · из ZIP";
@@ -675,35 +716,75 @@ async function backupVariant(files, notes) {
   return { key: "backup:" + root, format };
 }
 
-// A single local M4B matching the folder or sidecar can represent the same
-// book as numbered MP3 chapters. Never infer a link between sibling folders.
+// Recognise alternate encodings within one album. Do not treat the last
+// chapter in another format (e.g. 01.mp3, 02.mp3, 03.m4b) as the whole book.
 function parallelAlbum(files, dir, data) {
-  if (files.length < 3) return;
-  const full = files.filter((f) => extension(f) === "m4b");
-  const parts = files.filter((f) => extension(f) === "mp3");
-  if (full.length !== 1 || parts.length + 1 !== files.length) return;
+  const codecs = new Map();
+  for (const file of files) {
+    const ext = extension(file);
+    if (!codecs.has(ext)) codecs.set(ext, []);
+    codecs.get(ext).push(file);
+  }
+  if (codecs.size < 2) return;
+  const groups = [...codecs.values()];
+  const stems = (tracks) => tracks.map((f) => folded(fileTitle(f)));
+  const first = stems(groups[0]);
+  const numbered =
+    /^(?:(?:глава|часть|трек|chapter|track)\s*)?\d+(?:[\s.)_-]|$)/iu;
+  // Two or more loose books may each have alternate encodings. A pair
+  // of named files must never become consecutive tracks in one playlist.
+  if (!data && files.every((f) => !numbered.test(fileTitle(f)))) {
+    const names = files.map((f) => folded(stemOf(f.name)));
+    if (new Set(names).size < names.length)
+      return files.map((f, i) => ({
+        files: [f],
+        key: "audio:" + JSON.stringify([dir, names[i]]),
+        standalone: true,
+      }));
+  }
+  const together = () =>
+    groups.map((files) => ({ files, key: "album:" + dir }));
+  if (
+    (first.length === 1 || first.every((name) => numbered.test(name))) &&
+    groups.every(
+      (tracks) =>
+        tracks.length === first.length &&
+        stems(tracks).every((name, i) => name === first[i]),
+    )
+  )
+    return together();
+  const full = files.filter((f) => ["m4b", "m4a"].includes(extension(f)));
+  const parts = codecs.get("mp3");
+  if (
+    !parts ||
+    !full.length ||
+    parts.length + full.length !== files.length ||
+    full.length + 1 !== codecs.size
+  )
+    return;
   const name = folded(fileTitle(full[0]));
+  if (full.some((f) => folded(fileTitle(f)) !== name)) return;
   const folder = clean(baseOf(dir).replace(suffix, ""));
   const sameTitle = [folder, named(folder)?.title, data?.title].some(
     (label) => label && folded(label) === name,
   );
-  const chapters = parts.map((f) => folded(fileTitle(f)));
+  const chapters = stems(parts);
   const prefix = chapters.every((title) => title.startsWith(name + " "));
   if (!sameTitle && !prefix) return;
   if (
     !chapters.every((title) =>
-      /^(?:(?:глава|часть|трек|chapter|track)\s*)?\d+(?:[\s.)_-]|$)/iu.test(
+      numbered.test(
         prefix ? title.slice(name.length).replace(/^[\s–—._-]+/, "") : title,
       ),
     )
   )
     return;
-  return [full, parts];
+  return together();
 }
 
 function ranked(variants) {
   const priority = (book) => {
-    const order = ["M4B", "M4A", "MP3", "EPUB", "FB2", "TXT", "PDF"];
+    const order = ["MP3", "M4B", "M4A", "EPUB", "FB2", "TXT", "PDF"];
     const ix = order.indexOf(book.format.split(" · ")[0]);
     return ix < 0 ? order.length : ix;
   };
@@ -725,6 +806,10 @@ function ranked(variants) {
   }
   if (!primary.cover)
     primary.cover = variants.find((v) => v.cover)?.cover || null;
+  if (!primary.reader) {
+    const reader = variants.find((v) => v.reader)?.reader;
+    if (reader) primary.reader = reader;
+  }
   return primary;
 }
 
@@ -740,6 +825,7 @@ export async function scanFiles(files, readMetadata) {
     if (
       !path ||
       !file.size ||
+      isLibrarySystemPath(path) ||
       path.split("/").some((part) => part.startsWith(".")) ||
       unique.has(path)
     )
@@ -759,7 +845,7 @@ export async function scanFiles(files, readMetadata) {
       images.set(folded(dir + "/" + stemOf(path)), file);
     else if (/^book\.json$/i.test(file.name)) notes.set(dir, sidecar(file));
   }
-  async function describe(file, trackCount = 0) {
+  async function describe(file, trackCount = 0, standalone = false) {
     const audio = trackCount > 0;
     const single = trackCount <= 1;
     const path = pathOf(file),
@@ -800,8 +886,9 @@ export async function scanFiles(files, readMetadata) {
     const folder = clean(
       (suffix.test(parent) ? parent : baseOf(dir)).replace(suffix, ""),
     );
+    const basename = audio ? fileTitle(file) : looseDocument(file).title;
     const parsed =
-      (single && named(fileTitle(file))) ||
+      (single && named(basename)) ||
       ((audio || docCount.get(dir) === 1) && named(folder));
     let authors = data?.authors || [];
     for (const credit of [
@@ -823,10 +910,17 @@ export async function scanFiles(files, readMetadata) {
         clean(data?.title) ||
         (audio ? clean(fields.album) : chapter) ||
         parsed?.title ||
+        (standalone && single ? basename : "") ||
         (audio ? folder : "") ||
-        (single ? chapter || fileTitle(file) : "Мои записи"),
+        (single ? chapter || basename : "Мои записи"),
       author: authors.join(", "),
       authors,
+      reader: audio
+        ? data?.reader ||
+          labels(fields.narrators ?? fields.narrator ?? fields.reader).join(
+            ", ",
+          )
+        : "",
       series: seriesNames[0] || "",
       seriesNames,
       chapter,
@@ -837,11 +931,32 @@ export async function scanFiles(files, readMetadata) {
   const editions = { audio: new Map(), text: new Map() };
   async function collect(book, files, albumKey) {
     const linked = await backupVariant(files, notes);
-    const key = albumKey ?? linked?.key ?? book.id;
+    const loose = !linked && book.kind === "text" && looseDocument(files[0]);
+    let key = albumKey ?? linked?.key ?? loose?.key ?? book.id;
     const shelf = editions[book.kind];
     const format =
       linked?.format ||
+      loose?.format ||
       [...new Set(files.map(extension))].join(" + ").toUpperCase();
+    // File names alone cannot resolve contradictory metadata. Keep separate
+    // cards for distinct authors, narrators and works in a shared folder.
+    const credits = ["author", "reader", "series", "title"];
+    if (
+      (loose || albumKey) &&
+      shelf
+        .get(key)
+        ?.some(
+          (prior) =>
+            prior.format === format ||
+            credits.some(
+              (field) =>
+                book[field] &&
+                prior[field] &&
+                folded(book[field]) !== folded(prior[field]),
+            ),
+        )
+    )
+      key = book.id;
     if (!shelf.has(key)) shelf.set(key, []);
     shelf.get(key).push({ ...book, format });
   }
@@ -851,8 +966,12 @@ export async function scanFiles(files, readMetadata) {
   )) {
     group.sort(order);
     const album = parallelAlbum(group, dir, await notes.get(dir));
-    for (const files of album || [group]) {
-      const { chapter, ...book } = await describe(files[0], files.length);
+    for (const { files, key, standalone } of album || [{ files: group }]) {
+      const { chapter, ...book } = await describe(
+        files[0],
+        files.length,
+        standalone,
+      );
       const tracks = files.map((file) => ({
         title: fileTitle(file),
         src: file,
@@ -865,7 +984,7 @@ export async function scanFiles(files, readMetadata) {
           tracks,
         },
         files,
-        album ? "album:" + dir : undefined,
+        key,
       );
     }
   }

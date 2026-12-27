@@ -34,6 +34,15 @@ export const emptyFields = (fields = BOOK_FIELDS) =>
 // of the work's composer. Preserve unrelated custom tags verbatim.
 export const isNarratorTag = (name) =>
   /^(?:readers?|narrators?)$/i.test(name?.trim() || "");
+// AppleDouble sidecars on removable drives can have the exact same audio
+// or book extension as their originals. Reject them before format detection.
+const systemEntry =
+  /^(?:\.DS_Store|\.AppleDouble|\.Spotlight-V100|\.Trashes|\.Trash(?:-\d+)?|\.fseventsd|__MACOSX|\$RECYCLE\.BIN|System Volume Information|Thumbs\.db|desktop\.ini)$/i;
+export const isLibrarySystemPath = (path) =>
+  typeof path === "string" &&
+  path
+    .split("/")
+    .some((name) => name.startsWith("._") || systemEntry.test(name));
 export function concat(...parts) {
   const output = new Uint8Array(
     parts.reduce((sum, part) => sum + part.length, 0),

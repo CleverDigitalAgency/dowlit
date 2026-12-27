@@ -37,12 +37,18 @@ async function readJSON(file, limit) {
 // File System Access creates an empty directory entry before opening the
 // temporary writable stream. After a failed first write that placeholder looks
 // like a damaged database to subsequent reads. Only discard our own empty file.
-export async function writeManagedFile(folder, name, data, acceptExisting) {
+export async function writeManagedFile(
+  folder,
+  name,
+  data,
+  acceptExisting,
+  { requireExisting = false } = {},
+) {
   let handle, created, stream;
   try {
     handle = await folder.getFileHandle(name);
   } catch (error) {
-    if (error.name !== "NotFoundError") throw error;
+    if (requireExisting || error.name !== "NotFoundError") throw error;
     handle = await folder.getFileHandle(name, { create: true });
     created = await handle.getFile();
   }

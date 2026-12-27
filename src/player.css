@@ -70,6 +70,21 @@ main {
   gap: 28px;
   align-items: start;
 }
+#layout.choosing {
+  grid-template-columns: minmax(0, 860px);
+  justify-content: center;
+}
+.choosing .stage,
+.choosing [data-pane="chapters"],
+.choosing [data-pane="marks"] {
+  display: none;
+}
+.choosing #tabs {
+  grid-template-columns: repeat(2, 1fr);
+}
+.choosing [data-pane="books"] {
+  order: -1;
+}
 .stage {
   padding: clamp(22px, 2.4vw, 36px);
   background: var(--forest);
@@ -499,6 +514,10 @@ dialog input:not([type="checkbox"]) {
 }
 .entry .actions {
   margin-top: 10px;
+}
+.entry .actions select {
+  font-size: 12px;
+  min-width: 0;
 }
 .danger {
   color: var(--danger);

@@ -193,6 +193,11 @@ export function normalizeBook(raw, previous = {}) {
     result.files = [];
     result.formats = [];
     result.formatsLoaded = true;
+    if (result.downloadRestored) {
+      result.downloadRestored = false;
+      result.isNew = false;
+    }
+    delete result.downloadRecheck;
   } else if (previous.downloadRestricted === true) {
     result.formatsLoaded = false;
   }
@@ -233,6 +238,33 @@ function audioBitrate(source, group, fileType) {
   return number(
     /(?:^|[_-])(\d{2,4})\s*k(?:bps)?(?:$|[_-])/i.exec(fileType)?.[1],
   );
+}
+
+// Prefer explicit track metadata over the group. An unknown value must not
+// become a fabricated quality constraint (e.g. Number(true) === 1).
+const mp3Rates = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000];
+function knownValue(allowed, ...values) {
+  for (const value of values) {
+    const n =
+      typeof value === "string" && /^\d+$/.test(value.trim())
+        ? Number(value)
+        : value;
+    if (allowed.includes(n)) return n;
+  }
+}
+function mp3Parameters(source, group) {
+  const sampleRate = knownValue(
+    mp3Rates,
+    source.sample_rate,
+    source.sampleRate,
+    group.sample_rate,
+    group.sampleRate,
+  );
+  const channels = knownValue([1, 2], source.channels, group.channels);
+  return {
+    ...(sampleRate && { sampleRate }),
+    ...(channels && { channels }),
+  };
 }
 
 export function normalizeFiles(raw) {
@@ -301,6 +333,7 @@ export function normalizeFiles(raw) {
           group.fragment === true,
         extension: extension || null,
         ...(bitrate ? { bitrate } : {}),
+        ...(isMp3(format) && mp3Parameters(source, group)),
         ...(source.track != null && /^\d+$/.test(String(source.track))
           ? { track: number(source.track) }
           : {}),
@@ -364,7 +397,7 @@ export function displayTitle(title) {
 }
 
 const indexedFiles = new WeakMap();
-export const isMp3 = (format) => /^mp3(?:-\d+)?$/i.test(format);
+export const isMp3 = (format) => /^mp3(?:-\d+|-vbr)?$/i.test(format);
 export function audioPosition(book, file) {
   const files = book.files;
   if (Array.isArray(files)) {
@@ -373,8 +406,12 @@ export function audioPosition(book, file) {
         index = new Map();
       for (const f of files) {
         if (f.fragment) continue;
-        if (!groups.has(f.format)) groups.set(f.format, []);
-        groups.get(f.format).push(f);
+        // A local manifest keeps other encodings for future downloads.
+        const group = f.alternateEncoding
+          ? `${f.format}:alternate:${f.bitrate || 0}`
+          : f.format;
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(f);
       }
       for (const parts of groups.values()) {
         const tagged = parts.every((f) => Number.isInteger(f.track));
@@ -423,6 +460,128 @@ export function numberedMp3(track, total, chapter = "") {
   const n = String(track).padStart(Math.max(3, String(total).length), "0");
   return n + (chapter ? " — " + safeSegment(chapter, 170) : "") + ".mp3";
 }
+
+// When the series already has its own directory, keep the distinguishing
+// subtitle. displayTitle() alone can truncate a whole cycle to one name.
+function seriesSubtitle(book) {
+  const title = String(book.title || "")
+    .normalize("NFC")
+    .trim();
+  const series = String(book.series?.[0]?.name || "")
+    .normalize("NFC")
+    .trim();
+  const fold = (s) => s.toLowerCase().replaceAll("ё", "е");
+  for (const prefix of [series, series.split(/[:.]\s/u)[0]]) {
+    if (!prefix || !fold(title).startsWith(fold(prefix))) continue;
+    const match = /^(?:[.:]\s+|\s+[—–-]\s+)(.+)$/u.exec(
+      title.slice(prefix.length),
+    );
+    if (!match) continue;
+    // The publisher's volume number may differ from the series order.
+    const order = Number(book.series?.[0]?.order);
+    const rest = match[1].replace(
+      /^(?:том|книга|часть|ступень)\s+(\d+|[ivxlcdm]+)[.:]\s+(?=\S)/iu,
+      (prefix, num) => {
+        const numeral = [
+          "",
+          "I",
+          "II",
+          "III",
+          "IV",
+          "V",
+          "VI",
+          "VII",
+          "VIII",
+          "IX",
+          "X",
+        ];
+        return order > 0 &&
+          (Number(num) === order || numeral[order] === num.toUpperCase())
+          ? ""
+          : prefix;
+      },
+    );
+    if (rest.trim()) return rest.trim();
+  }
+  return "";
+}
+
+export function optimizedBookFolder(book, settings = {}) {
+  const subtitle = seriesSubtitle(book);
+  // Old numeric suffixes were used for collisions caused by truncation.
+  // The migration planner still rejects any collision after normalization.
+  return bookFolder(
+    {
+      ...book,
+      title: subtitle || book.title,
+      editionSuffix:
+        subtitle && /^\d+$/.test(book.editionSuffix)
+          ? undefined
+          : book.editionSuffix,
+    },
+    { destination: "folder", layout: "author-series", ...settings },
+  );
+}
+
+function titleForPath(book, settings) {
+  return displayTitle(
+    (settings.optimizedNames && seriesSubtitle(book)) || book.title,
+  );
+}
+
+// Derive an immutable profile per plan. Switching back to Chrome downloads
+// or disabling the option leaves the user's previous manual settings intact.
+export function downloadSettings(
+  settings,
+  overrides = {},
+  destination = settings.destination,
+) {
+  const current = { ...settings, ...overrides, destination };
+  if (!settings.autoOptimize || destination !== "folder" || current.allFormats)
+    return current;
+  return {
+    ...current,
+    optimizedNames: true,
+    layout: "author-series",
+    audioFormat: "best",
+    textFormats: overrides.textFormats ?? ["all"],
+    compareZip: overrides.compareZip !== false,
+    writeAudioTags: true,
+    saveMetadata: true,
+    saveCover: true,
+    mp3Template: "",
+    filenameTemplate: "",
+  };
+}
+
+// A removed ZIP is covered only as long as this edition still has the
+// verified replacement tracks. Never use a name or another folder's files.
+export function optimizedArchive(file, saved, lookup) {
+  if (
+    file.format !== "mp3-zip" ||
+    !saved?.localRootId ||
+    saved.format !== file.format ||
+    saved.fileKey !== file.key ||
+    saved.presence !== "missing" ||
+    !Array.isArray(saved.optimizedTo) ||
+    !saved.optimizedTo.length ||
+    (file.size && saved.expectedSize && +file.size !== +saved.expectedSize)
+  )
+    return false;
+  return saved.optimizedTo.every((key) => {
+    const track = lookup(key);
+    return (
+      track?.state === "completed" &&
+      track.presence === "present" &&
+      track.localRootId === saved.localRootId &&
+      track.accountId === saved.accountId &&
+      String(track.bookId) === String(saved.bookId) &&
+      track.fileKey === key &&
+      isMp3(track.format)
+    );
+  });
+}
+
 export function bookFolder(book, settings = {}) {
   const folder = String(
     settings.destination === "folder" ? "" : settings.folder || "LitRes",
@@ -450,7 +609,7 @@ export function bookFolder(book, settings = {}) {
       : "";
   folder.push(
     prefix +
-      displayTitle(book.title) +
+      titleForPath(book, settings) +
       (book.editionSuffix
         ? " (" + safeSegment(book.editionSuffix, 54) + ")"
         : ""),
@@ -479,7 +638,7 @@ export function buildFilePath(book, file, settings = {}) {
     total > 1
       ? String(track).padStart(Math.max(3, String(total).length), "0") + " — "
       : "";
-  return base + ordinal + displayTitle(book.title) + (ext ? "." + ext : "");
+  return base + ordinal + titleForPath(book, settings) + (ext ? "." + ext : "");
 }
 function extensionOf(file) {
   const original = String(file.filename || "file");

@@ -306,12 +306,40 @@ async function validateRanges(file, parsed, signal) {
     throw new Error("ZIP содержит пересекающиеся области файлов");
 }
 
-// The sink must be provisional until this promise resolves: the final CRC
-// and byte count can only be verified after consuming the entire entry.
-async function streamEntry(file, entry, write, signal) {
-  let entryBytes = 0,
-    crc = 0xffffffff;
+// For large comparisons, let the browser pull just the compressed range with
+// backpressure. Fall back before reading, never replay a partially sent entry.
+function nativeInflater(file, { start, end }, signal) {
+  if (typeof DecompressionStream !== "function") return null;
+  const range = file.slice(start, end);
+  if (typeof range.stream !== "function") return null;
+  let decoder;
+  try {
+    decoder = new DecompressionStream("deflate-raw");
+  } catch {
+    return null;
+  }
+  return range.stream().pipeThrough(decoder, { signal }).getReader();
+}
+async function readData(file, entry, write, signal, bulk) {
+  const reader = bulk && entry.method === 8 &&
+    nativeInflater(file, entry.range, signal);
+  if (reader) {
+    try {
+      for (;;) {
+        stop(signal);
+        const { value, done } = await reader.read();
+        if (done) return;
+        await write(value);
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
   const { start, end } = entry.range;
+  // Only stored data can use larger reads in the fallback. Keep the bounded
+  // inflater input for compressed entries even during a bulk comparison.
+  const limit = bulk && entry.method === 0 ? 256 * 1024 : INPUT_CHUNK;
   const chunks = [];
   const inflater =
     entry.method === 8
@@ -325,22 +353,37 @@ async function streamEntry(file, entry, write, signal) {
     const data = await bytes(
       file,
       offset,
-      Math.min(INPUT_CHUNK, end - offset),
+      Math.min(limit, end - offset),
       signal,
     );
     offset += data.length;
     if (inflater) inflater.push(data, offset === end);
     else if (data.length) chunks.push(data);
-    for (const chunk of chunks) {
+    for (const chunk of chunks) await write(chunk);
+    chunks.length = 0;
+  } while (offset < end);
+}
+
+// The sink must be provisional until this promise resolves: the final CRC
+// and byte count can only be verified after consuming the entire entry.
+async function streamEntry(file, entry, write, signal, bulk = false) {
+  let entryBytes = 0,
+    crc = 0xffffffff;
+  stop(signal);
+  await readData(
+    file,
+    entry,
+    async (chunk) => {
       stop(signal);
       entryBytes += chunk.length;
       if (entryBytes > entry.size)
         throw new Error("ZIP распаковывается сверх объявленного размера");
       crc = crcUpdate(crc, chunk);
       await write(chunk);
-    }
-    chunks.length = 0;
-  } while (offset < end);
+    },
+    signal,
+    bulk,
+  );
   stop(signal);
   if (entryBytes !== entry.size || (crc ^ 0xffffffff) >>> 0 !== entry.crc)
     throw new Error(`ZIP: размер или CRC не совпадает для ${entry.name}`);
@@ -348,7 +391,7 @@ async function streamEntry(file, entry, write, signal) {
 
 // Read-only access for inspecting an archive without extracting it to disk.
 // Keep offsets private, including when reopening a track saved in IndexedDB.
-export async function openArchiveReader(file, { signal } = {}) {
+export async function openArchiveReader(file, { signal, bulk = false } = {}) {
   const parsed = await parseArchive(file, { signal });
   await validateRanges(file, parsed, signal);
   const entries = parsed.entries.filter((entry) => !entry.directory);
@@ -358,7 +401,7 @@ export async function openArchiveReader(file, { signal } = {}) {
     async read(name, write, { signal } = {}) {
       const entry = byName.get(name);
       if (!entry) throw new Error("Файл отсутствует в ZIP");
-      await streamEntry(file, entry, write, signal);
+      await streamEntry(file, entry, write, signal, bulk);
     },
   };
 }

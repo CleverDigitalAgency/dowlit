@@ -21,13 +21,13 @@
         <a
           class="brand"
           href="cabinet.html"
-          aria-label="Открыть кабинет"
-          title="Открыть кабинет"
+          aria-label="Открыть библиотеку"
+          title="Открыть библиотеку"
         >
           <span class="brand-mark" aria-hidden="true">d<span>↓</span></span>
           <span class="brand-name">dowlit</span>
           <span class="version" id="app-version" title="Версия расширения"
-            >1.8.3</span
+            >1.11.0</span
           >
         </a>
         <nav id="navigation">
@@ -274,13 +274,11 @@
               </div>
               <div class="stat-card new-stat">
                 <span class="stat-icon" data-icon="sparkles"></span>
-                <div>
-                  <span>Новые книги</span><strong id="stat-new">0</strong>
-                </div>
+                <div><span>Новое</span><strong id="stat-new">0</strong></div>
                 <button
                   class="text-button"
                   data-route="new"
-                  aria-label="Посмотреть новые книги"
+                  aria-label="Посмотреть обновления библиотеки"
                 >
                   Посмотреть <span data-icon="arrow-right"></span>
                 </button>
@@ -485,6 +483,7 @@
                 ><button data-job-filter="paused">На паузе</button
                 ><button data-job-filter="completed">Готово</button
                 ><button data-job-filter="failed">С ошибкой</button
+                ><button data-job-filter="review" hidden>Проверить аудио</button
                 ><button data-job-filter="restricted" hidden>
                   Только на ЛитРес</button
                 ><button data-job-filter="cancelled" hidden>Отменено</button>
@@ -570,7 +569,26 @@
                       >Например LitRes. При прямом сохранении используем
                       выбранную папку без дополнительного уровня.</span
                     ></label
-                  ><label
+                  >
+                  <label class="toggle-row"
+                    ><span
+                      ><strong
+                        >Автоматически оптимизировать новые загрузки</strong
+                      >
+                      <small
+                        >В подключённой папке сохраняем все тексты, лучшие MP3,
+                        M4B и M4A. Проверяем дорожки, сравниваем с ZIP и
+                        оставляем отдельные MP3. Если проверка не пройдена,
+                        сохраняем исходник с предупреждением. Раскладываем по
+                        авторам и сериям, нумеруем главы, добавляем теги,
+                        обложку и book.json. Ваши обычные настройки ниже
+                        сохраняются для загрузок Chrome и полного архива. Ручной
+                        выбор форматов имеет приоритет. Уже скачанные файлы
+                        останутся на месте.</small
+                      ></span
+                    ><input class="switch" type="checkbox" name="autoOptimize"
+                  /></label>
+                  <label
                     >Порядок в папках<select name="layout">
                       <option value="author-series">
                         Автор → серия → книга
@@ -721,8 +739,8 @@
                 <div class="settings-section-title">
                   <span data-icon="bell"></span>
                   <div>
-                    <h2>Новые книги</h2>
-                    <p>Узнавайте о пополнениях своей библиотеки.</p>
+                    <h2>Обновления библиотеки</h2>
+                    <p>Новые книги и издания, которые снова можно скачать.</p>
                   </div>
                 </div>
                 <div class="settings-fields">
@@ -746,7 +764,7 @@
                     </select></label
                   ><label class="toggle-row"
                     ><span
-                      ><strong>Уведомлять о новых книгах</strong
+                      ><strong>Показывать уведомления Chrome</strong
                       ><small
                         >Предложим выбрать и скачать. Автоматически ничего не
                         скачивается.</small
@@ -754,8 +772,9 @@
                     ><input class="switch" type="checkbox" name="notifications"
                   /></label>
                   <p class="field-help">
-                    Первое подключение запоминает существующую библиотеку.
-                    Уведомления относятся только к последующим пополнениям.
+                    Первое подключение запоминает существующую библиотеку. При
+                    следующих проверках изменения появятся в разделе «Новое»
+                    даже без уведомлений Chrome.
                   </p>
                 </div>
               </div>
@@ -884,6 +903,14 @@
           hidden
         ></div>
         <p id="preview-mode-help" class="preview-mode-help"></p>
+        <label id="preview-restore-switch" class="checkbox-label" hidden>
+          <input
+            type="checkbox"
+            id="preview-restore-archives"
+            name="previewRestoreArchives"
+          />
+          <span id="preview-restore-label"></span>
+        </label>
         <label id="preview-zip-switch" class="checkbox-label" hidden
           ><input
             type="checkbox"

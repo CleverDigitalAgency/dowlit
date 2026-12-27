@@ -4,6 +4,7 @@ import { rememberImportedCopy } from "./import-originals.js";
 import {
   fileExtension,
   fileKind,
+  isLibrarySystemPath,
   pathExists,
   previewRenames,
   renderNameTemplate,
@@ -19,7 +20,9 @@ import { bookFolder, displayTitle, fileChapter, numberedMp3 } from "./core.js";
 import { mp3Meter } from "./mp3-quality.js";
 
 const folded = (path) => path.normalize("NFC").toLowerCase();
-const hidden = (path) => path.split("/").some((part) => part.startsWith("."));
+const hidden = (path) =>
+  isLibrarySystemPath(path) ||
+  path.split("/").some((part) => part.startsWith("."));
 const parent = (path) => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
 const order = new Intl.Collator("ru", { numeric: true });
 const maxFiles = 50000;

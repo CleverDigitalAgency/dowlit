@@ -263,7 +263,8 @@ test("timeouts abort requests; caller cancellation is not retried", async () => 
 test("book and file endpoints validate IDs and expected response shapes", async () => {
   let calls = 0;
   const api = client({
-    fetchImpl: async (url) => {
+    fetchImpl: async (url, options) => {
+      assert.equal(options.cache, "no-store");
       calls++;
       return json({
         payload: {

@@ -1,5 +1,6 @@
 import { isCoverJob, nativeCover } from "./cover-source.js";
 import { downloadMime, unexpectedBookMime } from "./download-mime.js";
+import { extractedKey } from "./zip-tracks.js";
 // Persist intentions and reconcile Chrome or selected-folder transfer IDs.
 const ACTIVE = new Set(["starting", "downloading"]);
 const now = () => new Date().toISOString();
@@ -123,27 +124,39 @@ export class DownloadQueue {
           (b) =>
             b.accountId === owner && typeof b.downloadRestricted === "boolean",
         )
-        .map((b) => [String(b.id), b.downloadRestricted]),
+        .map((b) => [String(b.id), b]),
     );
     if (!flags.size) return;
     return this.serial(async () => {
       if (this.getAccount()?.id !== owner) return;
       for (const job of await this.database.all("jobs", owner)) {
         if (job.asset || this.getAccount()?.id !== owner) continue;
-        const flag = flags.get(String(job.bookId));
-        if (flag && ["failed", "paused", "queued"].includes(job.status)) {
+        const book = flags.get(String(job.bookId));
+        if (!book) continue;
+        if (
+          book.downloadRestricted &&
+          ["failed", "paused", "queued", "restored"].includes(job.status)
+        ) {
           await this.write({
             ...job,
             status: "restricted",
             stage: "",
             error: null,
           });
-        } else if (flag === false && job.status === "restricted") {
+        } else if (!book.downloadRestricted && job.status === "restricted") {
+          // The new files may have entirely different IDs. A confirmed
+          // restoration opens a fresh plan, never a retry of the old URL.
+          if (
+            book.downloadRecheck ||
+            !book.formatsLoaded ||
+            !book.formats?.length
+          )
+            continue;
           await this.write({
             ...job,
-            status: "failed",
-            error:
-              "Ограничение снято. Повторите загрузку или выберите формат заново.",
+            status: "restored",
+            stage: "",
+            error: null,
           });
         }
       }
@@ -249,7 +262,7 @@ export class DownloadQueue {
         });
         try {
           // Re-check website identity before handing each book file to Chrome.
-          await this.authorize(account.id);
+          await this.authorize(account.id, job);
           if (this.getAccount()?.id !== account.id)
             throw new Error(
               "Аккаунт изменился. Повторите загрузку после подключения.",
@@ -420,17 +433,24 @@ export class DownloadQueue {
               outputFormat: item.outputFormat,
               chapter: item.chapter,
               bitrate: item.bitrate,
+              healthWarning: item.healthWarning,
+              recovered: item.recovered,
               audioNote: item.audioNote,
               tagWarning: item.tagWarning,
               tagsChanged: item.tagsChanged,
             }
           : {};
+        const extracted =
+          sameFolder && current.splitMp3 && item.extractedTracks?.length
+            ? item.extractedTracks
+            : [];
+        if (extracted.length) details.extractedCount = extracted.length;
         Object.assign(next, details);
         const previousFile = await this.database.get("files", current.id);
         const retainLocal =
           previousFile?.presenceSource === "filesystem" &&
           previousFile.downloadId === item.id;
-        await this.database.put("files", {
+        const saved = {
           key: current.id,
           ...details,
           accountId: current.accountId,
@@ -471,7 +491,41 @@ export class DownloadQueue {
                 checkedAt: previousFile.checkedAt,
               }
             : {}),
-        });
+        };
+        if (extracted.length) {
+          const tracks = extracted.map((entry, i) => ({
+            ...saved,
+            ...extractedKey(current, i + 1),
+            archiveKey: current.fileKey,
+            track: i + 1,
+            total: extracted.length,
+            filename: entry.filename,
+            format: entry.outputFormat,
+            path: entry.path,
+            localPath: entry.path,
+            actualFilename: entry.path,
+            size: entry.size,
+            localSize: entry.size,
+            expectedSize: entry.size,
+            chapter: entry.chapter,
+            bitrate: entry.bitrate,
+            tagsChanged: entry.tagsChanged,
+            tagWarning: entry.tagWarning,
+            presence: "present",
+            extractedCount: undefined,
+          }));
+          // Commit the replacement set and virtual parent atomically. A
+          // delayed duplicate completion must not revert a later local edit.
+          if (!retainLocal || !previousFile.optimizedTo?.length) {
+            Object.assign(saved, {
+              presence: "missing",
+              localPath: current.path,
+              actualFilename: current.path,
+              optimizedTo: tracks.map((t) => t.fileKey),
+            });
+            await this.database.putMany("files", [saved, ...tracks]);
+          }
+        } else await this.database.put("files", saved);
       }
     } else if (item.state === "interrupted") {
       next.status =
@@ -490,7 +544,8 @@ export class DownloadQueue {
     await this.serial(async () => {
       const jobs = await this.database.all("jobs");
       const job = jobs.find((j) => j.downloadId === delta.id);
-      if (!job || job.status === "restricted") return;
+      if (!job || job.status === "restricted" || job.status === "restored")
+        return;
       const [item] = await this.downloads.search({ id: delta.id });
       if (item) await this.applyItem(job, item);
       if (delta.exists) {

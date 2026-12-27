@@ -34,6 +34,7 @@ const assets = {
   "tour-player.png": "site/tour-player.png",
   "tour-litres.png": "site/tour-litres.png",
   "tour-editor.png": "site/tour-editor.png",
+  "tour-optimizer.png": "site/tour-optimizer.png",
 
   "style.css": "site/style.css",
   "site.js": "site/site.js",
@@ -94,6 +95,7 @@ const format = (value) =>
 const anchors = new Map([
   ["Свои книги без ЛитРес", "local"],
   ["Скачивание и форматы", "download"],
+  ["Проверка и оптимизация", "optimize"],
   ["Имена, теги и архивы", "organize"],
   ["Плеер и клавиши", "player"],
   ["3D-зал", "hall"],

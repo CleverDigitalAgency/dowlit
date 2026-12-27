@@ -454,6 +454,91 @@ try {
     );
   });
   assert.equal(initial, false);
+  const chooser = await local.evaluate(async ({ rootId, id }) => {
+    const { db } = await import("./db.js");
+    const index = await db.get("meta", "audio-index:" + rootId);
+    const source = index.editions.find((e) => e.id === id);
+    const unavailable = "f".repeat(64);
+    const appleDouble = "e".repeat(64);
+    // Simulate a recent recording still present in the index but missing on
+    // disk. Opening the player must not try to restore or play it.
+    index.editions.push({
+      ...source,
+      id: unavailable,
+      version: "M4B",
+      tracks: [{ id: "unavailable", path: "1/Удалённая книга.m4b" }],
+    });
+    index.editions.push({
+      ...source,
+      id: appleDouble,
+      version: "M4B",
+      tracks: [{ id: "sidecar", path: "1/._Удалённая книга.m4b" }],
+    });
+    await db.put("meta", index);
+    await db.put("meta", {
+      key: "progress:" + rootId + ":" + unavailable,
+      state: { trackId: "unavailable", position: 32, updatedAt: Date.now() },
+    });
+    await db.put("meta", {
+      key: "progress:" + rootId + ":" + appleDouble,
+      state: { trackId: "sidecar", position: 1, updatedAt: Date.now() + 1 },
+    });
+    const doc = document.getElementById("embedded-1").contentDocument;
+    const api = window.embedded1;
+    const initial = await api.showPane("books");
+    const cards = doc.querySelectorAll("#content .entry").length;
+    const versions = doc.querySelectorAll(
+      "#content .entry select option",
+    ).length;
+    const clean = !initial.loaded && !initial.error && !initial.id;
+    await api.showPane("history");
+    const history = !!doc.querySelector("#content details");
+    let failed = false;
+    try {
+      await api.load(unavailable, { rootId });
+    } catch (err) {
+      failed = /Удалённая книга/.test(err.message);
+    }
+    const state = api.snapshot();
+    const reset =
+      !state.loaded &&
+      !state.id &&
+      !state.trackId &&
+      !doc.querySelector("audio").getAttribute("src") &&
+      !!doc.querySelector(
+        '#layout.choosing [data-pane="books"][aria-current="true"]',
+      ) &&
+      doc.querySelector("#content .entry select")?.value === id &&
+      doc.querySelectorAll("#content .entry").length === 2;
+    // The same edition now exists but contains no playable media.
+    const folder = await window.qaFolder.getDirectoryHandle("1");
+    const file = await folder.getFileHandle("Удалённая книга.m4b", {
+      create: true,
+    });
+    const output = await file.createWritable();
+    await output.write("not audio");
+    await output.close();
+    const corrupt = await api.load(unavailable, { rootId }).then(
+      () => false,
+      (err) => /прочитать аудио/.test(err.message) && !api.snapshot().id,
+    );
+    index.editions.splice(-2);
+    await db.put("meta", index);
+    await api.refresh();
+    return { cards, versions, clean, history, failed, reset, corrupt };
+  }, testEdition);
+  assert.deepEqual(chooser, {
+    cards: 2,
+    versions: 2,
+    clean: true,
+    history: true,
+    failed: true,
+    reset: true,
+    corrupt: true,
+  });
+  ok(
+    "grouped chooser ignores AppleDouble and survives missing and invalid recordings",
+  );
   const secondTrack = testEdition.tracks[1].id;
   const status = await local.evaluate(
     ({ id, rootId, trackId }) =>
@@ -466,6 +551,7 @@ try {
   );
   assert.equal(status.playing, true);
   assert.equal(status.trackId, secondTrack);
+  assert.equal(status.error, "");
   assert.equal(status.back, 10);
   assert.equal(status.forward, 30);
   const blocked = await local.evaluate(async () => {

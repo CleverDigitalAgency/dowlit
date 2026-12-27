@@ -60,6 +60,63 @@ async function operation(name, mode, run) {
   });
 }
 export const db = {
+  // Jobs and file records must describe the same point in time.
+  async downloadSnapshot() {
+    const database = await openDatabase();
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction(
+        ["books", "jobs", "files", "meta"],
+        "readonly",
+      );
+      const jobs = tx.objectStore("jobs").getAll();
+      const books = tx.objectStore("books").getAll();
+      const files = tx.objectStore("files").getAll();
+      const checks = tx
+        .objectStore("meta")
+        .getAll(IDBKeyRange.bound("audio-check:", "audio-check:\uffff"));
+      tx.oncomplete = () =>
+        resolve({
+          jobs: jobs.result,
+          books: books.result,
+          files: files.result,
+          checks: checks.result,
+        });
+      tx.onabort = () =>
+        reject(tx.error || new Error("Не удалось прочитать очередь"));
+    });
+  },
+  async importProfile(profile, downloads) {
+    const database = await openDatabase();
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction(Object.keys(KEYS), "readwrite");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () =>
+        reject(tx.error || new Error("Не удалось восстановить очередь"));
+      try {
+        for (const { account, books, files, jobs, meta } of downloads) {
+          for (const [name, rows] of Object.entries({
+            accounts: [account],
+            books,
+            files,
+            jobs,
+            meta,
+          })) {
+            const store = tx.objectStore(name);
+            for (const row of rows) {
+              const lookup = store.getKey(row[KEYS[name]]);
+              lookup.onsuccess = () => {
+                if (lookup.result === undefined) store.add(row);
+              };
+            }
+          }
+        }
+        tx.objectStore("meta").add(profile);
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
+    });
+  },
   // Forget references atomically across accounts. Never modify the directory.
   async unlinkFolder(rootId) {
     const database = await openDatabase();
@@ -82,9 +139,14 @@ export const db = {
       visit("jobs", (cursor, job) => {
         if (job.folderRootId !== rootId) return;
         if (
-          !["completed", "failed", "restricted", "cancelled"].includes(
-            job.status,
-          )
+          !(job.portableRetry && job.status === "paused" && !job.downloadId) &&
+          ![
+            "completed",
+            "failed",
+            "restricted",
+            "cancelled",
+            "restored",
+          ].includes(job.status)
         ) {
           blocked = new Error(
             "У папки есть незавершённые загрузки. Завершите или отмените их в разделе «Загрузки» соответствующего аккаунта.",
@@ -129,8 +191,11 @@ export const db = {
           cursor.delete();
         } else if (
           row.key === "library-root:" + rootId ||
+          row.key === "profile:" + rootId ||
+          row.key === "interface:" + rootId ||
           row.key === "local-index:" + rootId ||
           row.key === "file-identity:" + rootId ||
+          row.key.startsWith("optimizer:" + rootId + ":") ||
           row.key === "import-originals:" + rootId ||
           row.key.startsWith("import-copy:" + rootId + ":") ||
           row.key.startsWith("detached-reading:" + rootId + ":") ||

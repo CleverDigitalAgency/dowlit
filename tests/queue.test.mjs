@@ -95,7 +95,21 @@ test("queued plans honor new restrictions and lifting them never restarts a tran
   assert.equal((await h.database.get("jobs", "1:2:1")).status, "restricted");
   assert.equal(h.items.size, 0);
   await h.queue.syncRestrictions("1", [{ ...row, downloadRestricted: false }]);
-  assert.equal((await h.database.get("jobs", "1:2:1")).status, "failed");
+  assert.equal((await h.database.get("jobs", "1:2:1")).status, "restricted");
+  const restored = {
+    ...row,
+    downloadRestricted: false,
+    formatsLoaded: true,
+    formats: ["pdf"],
+  };
+  await h.database.put("books", restored);
+  await h.queue.syncRestrictions("1", [restored]);
+  await h.queue.controlAll("retry", "1");
+  await h.queue.controlAll("resume", "1");
+  await h.settle();
+  assert.equal((await h.database.get("jobs", "1:2:1")).status, "restored");
+  await h.queue.syncRestrictions("1", [row]);
+  assert.equal((await h.database.get("jobs", "1:2:1")).status, "restricted");
   assert.equal(h.items.size, 0);
 });
 

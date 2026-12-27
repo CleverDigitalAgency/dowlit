@@ -17,6 +17,21 @@ const job = (id, format, status, fields) => ({
 });
 const keys = (groups) => groups.map((group) => group.key);
 
+test("a restored edition with old assets is neither a completed book nor an error", () => {
+  const jobs = [
+    job(1, "pdf", "restored", { size: 1000 }),
+    job(2, "cover", "completed", { size: 20, asset: true }),
+    job(3, "metadata", "completed", { size: 10, asset: true }),
+  ];
+  const summary = summarizeJobs(jobs);
+  assert.equal(summary.onlyRestored, true);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.bytes, 30);
+  assert.equal(summary.failed, 0);
+  for (const filter of ["failed", "active", "completed", "restricted"])
+    assert.deepEqual(groupDownloads(jobs, books, filter), []);
+});
+
 test("300 MP3 tracks form one format row; status filters keep the full progress denominators", () => {
   const tracks = Array.from({ length: 300 }, (_, i) =>
     job(i, "mp3-128", i === 299 ? "downloading" : "completed", {

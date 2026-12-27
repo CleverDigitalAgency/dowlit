@@ -1,3 +1,5 @@
+import { groupShelfBooks } from "./shelf-books.js";
+
 // Small, portable data model. Positions are media seconds, dates are epoch ms.
 const object = (x) => x && typeof x === "object";
 const rows = (x) => (Array.isArray(x) ? x : []);
@@ -5,6 +7,32 @@ const time = (x) => Number.isFinite(x) && x >= 0 && x < 1e8;
 const date = (x) => Number.isSafeInteger(x) && x > 0 && x < 1e14;
 const str = (x) => (typeof x === "string" ? x.slice(0, 512) : "");
 const runNumber = (x) => (Number.isInteger(x) && x > 0 && x <= 1e6 ? x : 1);
+
+// The shelf decides which recordings belong together. Keep references to the
+// original editions: each has its own position, history and bookmarks.
+export function groupPlayerEditions(editions) {
+  const books = editions.map((edition) => {
+    const files = orderedTracks(
+      edition,
+      edition.progress || normalizeProgress(edition),
+    );
+    const path = files[0]?.path || "";
+    return {
+      ...edition,
+      kind: "audio",
+      path,
+      extension: path.split(".").at(-1).toLowerCase(),
+      paths: files.map((t) => t.path),
+      files,
+      lastPlayed: edition.progress?.updatedAt,
+      source: edition,
+    };
+  });
+  return groupShelfBooks(books).map((card) =>
+    card.editions.map((item) => item.source),
+  );
+}
+
 export function mergeRanges(ranges) {
   const merged = [];
   for (const [a, b] of ranges

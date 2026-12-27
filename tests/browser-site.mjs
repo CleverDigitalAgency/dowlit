@@ -43,6 +43,8 @@ try {
     "changes.html",
   ]) {
     await p.goto(pathToFileURL(join(root, filename)).href);
+    if (filename === "guide.html")
+      assert.equal(await p.locator("#optimize").count(), 1);
     assert.equal(await p.locator("html").getAttribute("lang"), "ru");
     assert.equal(await p.locator("h1").count(), 1);
     if (filename === "changes.html")
@@ -130,7 +132,11 @@ try {
     await p.setViewportSize({ width: 1300, height: 850 });
     await p.locator("a[href='#features']").last().click();
     const links = p.locator(".tour-nav a");
-    assert.equal(await links.count(), 7);
+    assert.equal(await links.count(), 8);
+    assert.match(
+      await links.filter({ hasText: "Оптимизация" }).getAttribute("href"),
+      /^tour-optimizer\.png\?v=[0-9a-f]{12}$/,
+    );
     assert.equal((await links.first().innerText()).trim(), "Кабинет");
     for (const link of await links.all()) {
       await link.click();
@@ -168,6 +174,15 @@ try {
     await p.locator(".faq summary").first().click();
     assert.ok(await p.locator(".faq details[open] p").first().isVisible());
     await p.setViewportSize({ width: 320, height: 568 });
+    const cleanup = p
+      .locator(".faq details")
+      .filter({ hasText: "Как навести порядок" });
+    await cleanup.locator("summary").click();
+    assert.match(await cleanup.innerText(), /удаляются навсегда/);
+    assert.ok(
+      await cleanup.locator('a[href="guide.html#optimize"]').isVisible(),
+    );
+    assert.ok(await cleanup.evaluate((n) => n.scrollWidth <= n.clientWidth));
     await links.last().click();
     await p.locator(".frame").click();
     assert.equal(await p.locator("#tour-title").innerText(), "3D-зал");
@@ -205,7 +220,7 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(
-    `Site: four pages at ${widths.length} widths, installation steps, seven screenshots, mobile menu, keyboard, FAQ, two local ZIPs and SHA-256 OK`,
+    `Site: four pages at ${widths.length} widths, installation steps, eight screenshots, mobile menu, keyboard, FAQ, two local ZIPs and SHA-256 OK`,
   );
 } finally {
   await browser.close();

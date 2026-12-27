@@ -41,6 +41,22 @@ export function seriesOf(book) {
   ]);
 }
 
+// Earlier halls let each recording have its own shelf. Fold those rules
+// into the card so resetting it won't resurrect a hidden variant's shelf.
+export function bookShelves(books, saved) {
+  if (!saved) return {};
+  const result = { ...saved };
+  for (const book of books) {
+    for (const { id } of book.variants || []) {
+      if (id === book.id || !Object.hasOwn(result, id)) continue;
+      if (!Object.hasOwn(result, book.id) && clean(result[id]))
+        result[book.id] = result[id];
+      delete result[id];
+    }
+  }
+  return result;
+}
+
 const order = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
 const anonymous = new Set([
   "неизвестный автор",

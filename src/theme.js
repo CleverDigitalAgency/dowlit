@@ -33,6 +33,7 @@
     if (event.key === key || event.key === null) restore();
   });
   window.addEventListener("pageshow", restore);
+  window.addEventListener("dowlit-preferences-restored", restore);
 
   document.addEventListener("DOMContentLoaded", () => {
     const label = document.querySelector(".theme-switch");
@@ -52,6 +53,7 @@
       mode = select.value;
       render();
       localStorage.setItem(key, mode);
+      window.dispatchEvent(new Event("dowlit-ui-change"));
     });
     label.append(svg, select);
     render();

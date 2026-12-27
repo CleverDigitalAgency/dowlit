@@ -11,6 +11,9 @@ function audioResult(value) {
     chapter,
     outputFormat,
     bitrate,
+    recovered,
+    healthWarning,
+    extractedTracks,
     tagWarning,
     tagsChanged,
   } = value;
@@ -20,6 +23,9 @@ function audioResult(value) {
     chapter,
     outputFormat,
     bitrate,
+    recovered,
+    healthWarning,
+    extractedTracks,
     tagWarning,
     tagsChanged,
   };
@@ -338,6 +344,7 @@ export class DownloadRouter {
     await this.database.put("meta", record);
   }
   async checkFilePresence(file) {
+    if (file.extractedCount && file.optimizedTo?.length) return "missing";
     try {
       const root = await this.getRoot(file.localRootId);
       const actual = await (

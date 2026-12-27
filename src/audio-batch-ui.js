@@ -290,6 +290,7 @@ export function audioBatchEditor({ apply, filesCount }) {
     list.push({ name, rules: rules() });
     try {
       localStorage.setItem(storageKey, JSON.stringify(list));
+      window.dispatchEvent(new Event("dowlit-ui-change"));
     } catch {
       return feedback("Не удалось сохранить шаблон в Chrome.");
     }
@@ -308,6 +309,7 @@ export function audioBatchEditor({ apply, filesCount }) {
       return;
     savedPresets.splice(index, 1);
     localStorage.setItem(storageKey, JSON.stringify(savedPresets));
+    window.dispatchEvent(new Event("dowlit-ui-change"));
     presets();
     setRules({});
     render();

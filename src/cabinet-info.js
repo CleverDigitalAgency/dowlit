@@ -36,7 +36,7 @@ export function editInfo(book, { panel, esc, labeled, done }) {
             "></label>",
         )
         .join("") +
-      '</div></div><p class="soft">Сведения сохраняются в этом профиле Chrome. Имена файлов и встроенные теги останутся прежними.</p>' +
+      '</div></div><p class="soft">При включённом переносе сведения и обложка сохраняются и в папке библиотеки. Имена файлов и встроенные теги останутся прежними.</p>' +
       '<p role="alert" hidden></p><div class="info-buttons">' +
       (book.customized
         ? '<button type="button" id="reset-info">Сбросить</button>'
@@ -106,6 +106,9 @@ export function editInfo(book, { panel, esc, labeled, done }) {
       if (reset) await resetBookInfo(book);
       else
         await saveBookInfo(book, Object.fromEntries(new FormData(form)), cover);
+      window.dispatchEvent(
+        new CustomEvent("dowlit-ui-change", { detail: book.rootId }),
+      );
       if (form.isConnected) await done();
     } catch (error) {
       message(error);

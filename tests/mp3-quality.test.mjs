@@ -164,6 +164,21 @@ test("direct MP3 headers override stale catalogue rates and veto lower sample ra
   }
 });
 
+test("higher ZIP bitrate must not downgrade a known channel count or sample rate before downloading the direct MP3", async () => {
+  const base = direct("01.mp3");
+  for (const [hints, track, expected] of [
+    [{ channels: 2 }, mp3(192, { mono: true }), false],
+    [{ sampleRate: 44100 }, mp3(160, { mpeg: 2 }), false],
+    [{ sampleRate: 44100, channels: 2 }, mp3(192), true],
+    [{}, mp3(192), true],
+  ]) {
+    const result = await compareMp3Archive(zip({ "01.mp3": track }), [
+      { ...base, ...hints },
+    ]);
+    assert.equal(result.useArchive, expected, result.reason);
+  }
+});
+
 test("catalogue durations allow accurate comparisons and guard against a shorter encode", async () => {
   const file = zip({ "001.mp3": mp3(192) });
   const track = { filename: "001.mp3", bitrate: 128000 };

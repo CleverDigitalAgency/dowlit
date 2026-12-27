@@ -71,7 +71,7 @@ async function seed() {
 }
 
 async function inventory(name) {
-  return page.evaluate(async (name) => {
+  const inventory = await page.evaluate(async (name) => {
     const root = await (
       await navigator.storage.getDirectory()
     ).getDirectoryHandle(name);
@@ -90,6 +90,19 @@ async function inventory(name) {
     await visit(root, "");
     return files;
   }, name);
+  // The source library now maintains its own catalog. Keep comparing every
+  // user file and the complete destination, including any accidental exports.
+  if (name === library) {
+    for (const file of [
+      "catalog.json",
+      "interface.json",
+      "profile.json",
+      "library.sqlite",
+    ]) {
+      delete inventory[".dowlit/" + file];
+    }
+  }
+  return inventory;
 }
 
 async function screenshot(name) {
@@ -139,7 +152,7 @@ try {
   page = await ctx.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(
-    "chrome-extension://" + new URL(worker.url()).host + "/src/cabinet.html",
+    "chrome-extension://" + new URL(worker.url()).host + "/src/cabinet.html#cabinet",
   );
   await seed();
   const before = await inventory(library);

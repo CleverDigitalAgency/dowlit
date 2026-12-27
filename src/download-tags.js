@@ -39,7 +39,7 @@ async function embeddedCover(cover) {
   return picture;
 }
 
-function pictureFor(cover) {
+export function pictureFor(cover) {
   if (!imageCache.has(cover))
     imageCache.set(
       cover,
@@ -133,7 +133,7 @@ export async function prepareDownloadAudio(
     changed: false,
     warning: "",
   };
-  const mp3 = /^mp3(?:-\d+)?$/i.test(format);
+  const mp3 = /^mp3(?:-\d+|-vbr)?$/i.test(format);
   if (!mp3 && !/^(?:m4a|m4b|mp4)$/i.test(format)) return result;
   try {
     const parsed = await (mp3 ? parseMp3(blob) : parseMp4(blob));

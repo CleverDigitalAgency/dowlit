@@ -224,6 +224,43 @@ test("MP3 quality variants have distinct identities; fragment is explicitly mark
   assert.equal(files[2].fragment, true);
 });
 
+test("MP3 quality constraints use valid MPEG rates in Hz and one or two channels only", () => {
+  const [bad, explicit, fallback, inherited, text] = normalizeFiles([
+    {
+      file_type: "standard_quality_mp3",
+      files: [
+        { id: 1, filename: "01.mp3", channels: true, sample_rate: "96000" },
+      ],
+    },
+    {
+      file_type: "standard_quality_mp3",
+      sampleRate: 44100,
+      channels: "2",
+      files: [
+        { id: 2, filename: "02.mp3", channels: 1, sampleRate: "48000" },
+        { id: 3, filename: "03.mp3", channels: 3, sample_rate: [8000] },
+        { id: 4, filename: "04.mp3" },
+      ],
+    },
+    {
+      file_type: "unknown",
+      sample_rate: 48000,
+      channels: 2,
+      files: [{ id: 5, filename: "book.epub" }],
+    },
+  ]);
+  for (const file of [bad, text]) {
+    assert.ok(!("sampleRate" in file));
+    assert.ok(!("channels" in file));
+  }
+  assert.equal(explicit.sampleRate, 48000);
+  assert.equal(explicit.channels, 1);
+  for (const file of [fallback, inherited]) {
+    assert.equal(file.sampleRate, 44100);
+    assert.equal(file.channels, 2);
+  }
+});
+
 test("normalization rejects malformed groups, deduplicates real repeated file identities", () => {
   assert.throws(
     () => normalizeFiles({ payload: { data: {} } }),

@@ -52,7 +52,7 @@ export async function checkBookFormat(file, format, signal) {
   if (Object.hasOwn(zipContent, format))
     return checkArchive(file, format, signal);
   if (/^(m4a|m4b|mp4)$/.test(format)) return checkAudio(file, signal);
-  if (/^mp3(?:-\d+)?$/.test(format)) {
+  if (/^mp3(?:-\d+|-vbr)?$/.test(format)) {
     const meter = mp3Meter(file.size);
     for await (const chunk of file.stream()) {
       signal?.throwIfAborted();

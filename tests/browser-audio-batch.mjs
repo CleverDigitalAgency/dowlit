@@ -135,7 +135,7 @@ try {
   const src = "chrome-extension://" + new URL(worker.url()).host + "/src/";
   page = await ctx.newPage();
   page.on("pageerror", (e) => failures.push(e.message));
-  await page.goto(src + "cabinet.html");
+  await page.goto(src + "cabinet.html#cabinet");
   await seed();
   const before = await snapshot();
   assert.equal(before.backups.length, 0);
@@ -260,7 +260,7 @@ try {
   await query.fill("артем глава 002");
   await tracks.first().waitFor();
   assert.equal(await tracks.count(), 1);
-  await page.goto(src + "cabinet.html");
+  await page.goto(src + "cabinet.html#cabinet");
   await page.locator(".audio .case").first().waitFor();
   await page.locator("[data-do=search]").first().click();
   const voices = page.locator("#shelf-narrator");

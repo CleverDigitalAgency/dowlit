@@ -1,5 +1,5 @@
 import { bundledArt, attachArt } from "./jackets.js";
-import { arrange, authorsOf, seriesOf, key } from "./arrange.js";
+import { arrange, authorsOf, bookShelves, seriesOf, key } from "./arrange.js";
 import { indexBooks, attachSearch } from "./search.js";
 import { parseCatalog, preferredFormats } from "./catalog.js";
 import { attachDeck } from "./phonograph.js";
@@ -85,7 +85,11 @@ const readPref = (k) => {
 };
 const remember = (k, v) => {
   try {
-    localStorage.setItem("dowlit.gallery.v1." + k, v);
+    const key = "dowlit.gallery.v1." + k;
+    localStorage.setItem(key, v);
+    window.dispatchEvent(
+      new CustomEvent("dowlit-ui-change", { detail: { key } }),
+    );
   } catch {}
 };
 const artData = document.getElementById("my-covers");
@@ -94,15 +98,39 @@ artData?.remove();
 let illustrated = readPref("covers") !== "type";
 const personalData = document.getElementById("my-catalog");
 const personal = personalData ? parseCatalog(personalData.textContent) : null;
+const shell =
+  window !== parent && location.protocol === "chrome-extension:"
+    ? parent.dowlitShell
+    : null;
+const embeddedHall = !!shell;
+body.classList.toggle("embedded", embeddedHall);
 let connected, connectionError;
 if (location.protocol === "chrome-extension:" && location.hash === "#cabinet") {
   try {
     const { openCabinet } = await import("../hall-cabinet.js");
-    connected = await openCabinet();
+    const snapshot = shell?.hallSnapshot();
+    connected = await openCabinet({
+      // Clone the handle into the frame so File objects belong to this realm.
+      snapshot: snapshot && {
+        ...snapshot,
+        root: structuredClone(snapshot.root),
+      },
+      onProgress: (done, total) => {
+        $("#loading").textContent =
+          "Открываем книги · " + done + " из " + total;
+      },
+    });
   } catch {
     connectionError =
       "Папка недоступна. Проверьте доступ в кабинете или откройте её через «Мои файлы». Сейчас показаны примеры.";
   }
+}
+if (shell && location.hash === "#cabinet" && !connected?.library) {
+  shell.hallUnavailable(
+    connectionError
+      ? "Не удалось прочитать папку"
+      : "В папке нет доступных книг",
+  );
 }
 const library = { ...(connected?.library || personal || demo) };
 let all = [...library.text, ...library.audio];
@@ -130,7 +158,7 @@ let room,
   fallback = false,
   importing = false;
 let active = connected
-    ? library.audio[0] || null
+    ? lastListened(library.audio)
     : personal
       ? null
       : demo.audio.find((b) => b.id === readPref("demo")) || demo.audio[0],
@@ -154,7 +182,7 @@ function regroup(reset = false, book) {
     } catch {}
     rules = {
       threshold: [3, 4, 5, 6].includes(pref?.threshold) ? pref.threshold : 4,
-      books: { ...pref?.books },
+      books: bookShelves(all, pref?.books),
       series: {
         ...(pref?.series ??
           (scope === "litres" && personal
@@ -193,7 +221,9 @@ function showHint(d, e) {
     hint.dataset.key = "deck";
     hint.textContent = active
       ? "Открыть проигрыватель"
-      : "Проигрыватель · Демо";
+      : library.rootId
+        ? "Выбрать аудиокнигу"
+        : "Проигрыватель · Демо";
     hint.hidden = false;
     hint.style.left = Math.min(innerWidth - 215, e.clientX + 14) + "px";
     hint.style.top = Math.min(innerHeight - 85, e.clientY + 16) + "px";
@@ -288,6 +318,27 @@ $("#top").innerHTML =
   "</div>";
 action("close").innerHTML = icon("X");
 if (folderName) $("#folder-name").textContent = folderName;
+if (shell) {
+  const folder = action("folder");
+  if (library.rootId) {
+    folder.hidden = true;
+    const count = document.createElement("span");
+    count.className = "hall-count";
+    count.textContent =
+      "Книги · " +
+      library.text.length +
+      "   /   Аудио · " +
+      library.audio.length;
+    $(".left").append(count);
+  } else {
+    label(folder, "Выбрать папку библиотеки");
+    $("#folder-name").textContent = "Выбрать папку";
+    $(".left").insertAdjacentHTML(
+      "afterbegin",
+      '<span class="hall-count">Демо</span>',
+    );
+  }
+}
 function showTheme(next) {
   theme = next;
   remember("theme", next);
@@ -301,6 +352,43 @@ function showTheme(next) {
 }
 showTheme(theme);
 
+// A shelf is not a playback request. Resume only a recording actually heard.
+function lastListened(books) {
+  let current = null,
+    latest = 0;
+  for (const book of books) {
+    for (const variant of book.variants || [book]) {
+      if (isMP3(book) && !isMP3(variant)) continue;
+      try {
+        const item = JSON.parse(
+          localStorage.getItem("dowlit.room3d.v1.audio." + variant.id),
+        );
+        const at = item?.history?.[0]?.at;
+        if (at > latest && !item.complete) {
+          latest = at;
+          current = variant;
+        }
+      } catch {}
+    }
+  }
+  return current;
+}
+function chooseAudio() {
+  if (!library.audio.length) return chooseFolder();
+  modal(
+    "Выберите аудиокнигу",
+    library.audio
+      .map((book, i) =>
+        row(
+          "select:" + (library.text.length + i),
+          "Headphones",
+          book.title,
+          book.author,
+        ),
+      )
+      .join(""),
+  );
+}
 function buildPlayer() {
   const panel = $("#console");
   if (!active && all[0]?.online) {
@@ -326,6 +414,18 @@ function buildPlayer() {
         "FolderOpen",
         "Подключить файлы к проигрывателю",
         "<span>Открыть папку</span>",
+      ) +
+      "</div>";
+    return;
+  }
+  if (!active && library.audio.length) {
+    panel.innerHTML =
+      '<div class="empty">' +
+      button(
+        "choose-audio",
+        "Headphones",
+        "Выбрать аудиокнигу",
+        "Выбрать аудиокнигу",
       ) +
       "</div>";
     return;
@@ -548,6 +648,7 @@ function switchBook(book, play = true) {
   active = book;
   if (book.demo) remember("demo", book.id);
   if (!same) {
+    if (!$("#seek")) buildPlayer();
     player.load(book, play);
   } else if (play) player.play();
   sheet.close();
@@ -566,11 +667,46 @@ function modal(title, html, type = "") {
   if (!sheet.open) sheet.showModal();
   if (sheet.dataset.type !== "player") room?.wake();
 }
+function isMP3(book) {
+  return book.kind === "audio" && /^MP3\b/i.test(book.format);
+}
+function preferredVariant(book) {
+  if (!book.variants?.length) return book;
+  if (isMP3(book)) return book.variants[0];
+  const id = readPref("variant." + book.id);
+  return book.variants.find((v) => v.id === id) || book.variants[0];
+}
+function variantLabel(book) {
+  const count = book.tracks?.length || 0;
+  const bytes =
+    book.file?.size ||
+    book.tracks?.reduce((sum, track) => sum + (track.src?.size || 0), 0);
+  const parts = [book.format];
+  if (count > 1) parts.push("дорожек " + count);
+  if (bytes) {
+    const unit = bytes >= 1024 ** 2 ? 2 : bytes >= 1024 ? 1 : 0;
+    parts.push(
+      (bytes / 1024 ** unit).toLocaleString("ru", {
+        maximumFractionDigits: 1,
+      }) +
+        " " +
+        ["Б", "КБ", "МБ"][unit],
+    );
+  }
+  return parts.join(" · ");
+}
+function listenLabel(book) {
+  return book.id === active?.id && player.state().playing
+    ? "К прослушиванию"
+    : "Слушать";
+}
 function card(book, fromSearch = false) {
   selected = book;
   if (!fromSearch) previousSearch = null;
   const music = book.kind === "audio";
   const catalogAudio = book.online && music;
+  const picked = preferredVariant(book);
+  const multiple = !book.online && book.variants?.length > 1;
   const placement = plan.placements.get(book);
   const detail = book.online
     ? (book.unknown
@@ -580,15 +716,17 @@ function card(book, fromSearch = false) {
           : music
             ? "Аудиокнига"
             : "Текст") + " · Только каталог Литрес"
-    : music
-      ? book.demo
-        ? "Демо · музыкальная миниатюра"
-        : book.tracks.length > 1
-          ? "Глав в книге · " + book.tracks.length
-          : "Аудиокнига"
-      : book.demo
-        ? "Короткий рассказ"
-        : book.file.name.split(".").at(-1).toUpperCase();
+    : book.format
+      ? variantLabel(book)
+      : music
+        ? book.demo
+          ? "Демо · музыкальная миниатюра"
+          : book.tracks.length > 1
+            ? "Глав в книге · " + book.tracks.length
+            : "Аудиокнига"
+        : book.demo
+          ? "Короткий рассказ"
+          : book.file.name.split(".").at(-1).toUpperCase();
   const image =
     '<img class="' +
     (music ? "lp" : "paper") +
@@ -605,21 +743,24 @@ function card(book, fromSearch = false) {
       ? "На Литрес"
       : "Найти на Литрес"
     : music
-      ? (book === active || book.variants?.includes(active)) &&
-        player.state().playing
-        ? "К прослушиванию"
-        : "Слушать"
+      ? listenLabel(picked)
       : "Читать";
-  const openButton = button(
-    "open",
-    book.online ? "ArrowUpRight" : music ? "Play" : "BookOpen",
-    actionLabel,
-    actionLabel,
-    catalogAudio ? "litres-link" : "primary",
-  );
+  const openButton = book.exportOnly
+    ? ""
+    : button(
+        "open",
+        book.online ? "ArrowUpRight" : music ? "Play" : "BookOpen",
+        actionLabel,
+        actionLabel,
+        catalogAudio ? "litres-link" : "primary",
+      );
   const locateButtons =
     (!fallback ? button("find-on-wall", "Aim", "Показать на полке") : "") +
     (fromSearch ? button("search-back", "ArrowLeft", "Назад к поиску") : "");
+  const sendButton =
+    library.rootId && embeddedHall && parent.dowlitShell?.sendHallBook
+      ? button("send-book", "Send", "На устройство", "На устройство")
+      : "";
   const assignButton = button(
     "assign",
     "LibraryBig",
@@ -644,11 +785,27 @@ function card(book, fromSearch = false) {
       locateButtons +
       assignButton +
       "</div>"
-    : '<div class="actions">' +
-      openButton +
-      locateButtons +
-      "</div>" +
-      assignButton;
+    : sendButton
+      ? '<div class="actions book-open">' +
+        openButton +
+        sendButton +
+        (shell.hasSupplement(book.id)
+          ? button(
+              "supplement",
+              "BookOpen",
+              "Открыть приложение к книге",
+              "Приложение",
+            )
+          : "") +
+        '</div><div class="actions book-tools">' +
+        locateButtons +
+        assignButton +
+        "</div>"
+      : '<div class="actions">' +
+        openButton +
+        locateButtons +
+        "</div>" +
+        assignButton;
   modal(
     music ? "Аудиокнига" : "Книга",
     '<div class="book">' +
@@ -658,10 +815,9 @@ function card(book, fromSearch = false) {
       "</h3><p>" +
       esc(book.author || "") +
       (book.reader ? "<br>Читает " + esc(book.reader) : "") +
-      "</p><small>" +
-      esc(detail) +
-      "</small>" +
-      metadataPanel(book) +
+      "</p>" +
+      (multiple ? "" : "<small>" + esc(detail) + "</small>") +
+      metadataPanel(book, picked) +
       (book.adapted
         ? '<p class="note">Короткая история по мотивам произведения.</p>'
         : "") +
@@ -669,8 +825,23 @@ function card(book, fromSearch = false) {
       "</div></div>",
     "card",
   );
+  if (multiple && music) {
+    const select = $("#variant");
+    select.onchange = () => {
+      const variant = book.variants[Number(select.value)];
+      const open = action("open", sheet);
+      const title = listenLabel(variant);
+      label(open, title);
+      open.lastChild.textContent = title;
+      $(".recording summary").textContent = "Запись · " + variant.format;
+    };
+  }
 }
 function chooseFolder() {
+  if (shell) {
+    if (sheet.open) sheet.close();
+    return shell.hallAction(library.rootId ? "roots" : "pick");
+  }
   modal(
     "Мои файлы",
     "<p>Выберите папку на компьютере или перетащите файлы на полки.</p>" +
@@ -869,14 +1040,17 @@ function about() {
         .map(([n, k]) => "<div>" + n + "<kbd>" + k + "</kbd></div>")
         .join("") +
       "</div>" +
-      '<p class="note">Dowlit · экспериментальная версия. ' +
+      '<p class="note">' +
       (fallback
         ? "Включён список книг. Для 3D-зала нужен WebGPU или WebGL 2. "
         : "") +
       (scope === "litres"
         ? "Каталог Литрес содержит описания книг. Для чтения и прослушивания откройте свою папку с файлами. "
         : "") +
-      "В демобиблиотеке собраны короткие рассказы и музыкальные миниатюры. Позиции и закладки зала хранятся отдельно от основного кабинета.</p>",
+      (library.rootId
+        ? "Если есть MP3, плеер выбирает его первым. Остальные форматы доступны при отправке на устройство. "
+        : "В демобиблиотеке собраны короткие рассказы и музыкальные миниатюры. ") +
+      "Позиции и закладки зала хранятся отдельно от основного кабинета.</p>",
   );
 }
 
@@ -1046,6 +1220,7 @@ function toggleMark() {
     );
 }
 function tryPlayer(play) {
+  if (!active && library.rootId) return chooseAudio();
   if (!active) {
     active = demo.audio[0];
     buildPlayer();
@@ -1056,10 +1231,12 @@ function tryPlayer(play) {
 }
 function togglePlay() {
   if (active) player.toggle();
+  else if (library.rootId) chooseAudio();
   else if (scope === "litres") tryPlayer(false);
   else chooseFolder();
 }
 async function screen() {
+  if (shell) return shell.hallAction("fullscreen");
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
     else await document.documentElement.requestFullscreen();
@@ -1179,6 +1356,7 @@ document.addEventListener("drop", async (e) => {
   if (!e.dataTransfer.types.includes("Files")) return;
   e.preventDefault();
   if ($("#dl3-reader[open]")) return;
+  if (shell) return shell.hallDrop(e.dataTransfer);
   const entries = [...e.dataTransfer.items]
     .map((i) => i.webkitGetAsEntry?.())
     .filter(Boolean);
@@ -1223,7 +1401,8 @@ const commands = {
     if (rowLabel || plan.units[index].parts) room.pin(book);
     else room.go(index);
   },
-  "pick-root": () => $("#root-input").click(),
+  "pick-root": () => (shell ? chooseFolder() : $("#root-input").click()),
+  "choose-audio": chooseAudio,
   "pick-files": () => $("#audio-input").click(),
   demo() {
     sheet.close();
@@ -1243,6 +1422,16 @@ const commands = {
   select(n) {
     card(all[n]);
   },
+  supplement() {
+    sheet.close();
+    shell.showSupplement(selected.id);
+  },
+  "send-book"() {
+    const picked =
+      selected.variants?.[Number($("#variant")?.value || 0)] || selected;
+    sheet.close();
+    shell.sendHallBook(picked.id);
+  },
   open() {
     if (selected.online) {
       window.open(
@@ -1257,6 +1446,8 @@ const commands = {
     }
     const picked =
       selected.variants?.[Number($("#variant")?.value || 0)] || selected;
+    if (selected.variants?.length > 1 && !isMP3(selected))
+      remember("variant." + selected.id, picked.id);
     if (picked.kind === "audio") switchBook(picked);
     else {
       sheet.close();
@@ -1268,7 +1459,10 @@ const commands = {
     sheet.dataset.type === "player" && sheet.open
       ? scope === "litres"
         ? more()
-        : card(all.find((b) => b.variants?.includes(active)) || active)
+        : card(
+            all.find((b) => b.variants?.some((v) => v.id === active.id)) ||
+              active,
+          )
       : phonograph(),
   deck: phonograph,
   enlarge() {
@@ -1418,8 +1612,56 @@ document.addEventListener("keydown", (e) => {
     if (!e.repeat || e.code.startsWith("Arrow")) fn();
   }
 });
+
+if (embeddedHall) {
+  window.dowlitHall = {
+    get playing() {
+      return !!player?.state().playing;
+    },
+    pause() {
+      player?.pause();
+      $("#dl3-reader[open]")?.dispatchEvent(new Event("dowlit-pause"));
+    },
+  };
+}
 function initAudio() {
-  player = createPlayer({ onChange: update, onError: notice });
+  let playing = false;
+  player = createPlayer({
+    onChange(state) {
+      const started = state.playing && !playing;
+      playing = state.playing;
+      update(state);
+      if (started && embeddedHall) parent.dowlitShell?.hallPlaying?.();
+    },
+    onError(message, failed) {
+      const book =
+        failed &&
+        library.audio.find((b) => b.variants?.some((v) => v.id === failed.id));
+      if (!book || book.variants.length < 2 || sheet.open || $("dialog[open]"))
+        return notice(message);
+      // Keep playback stopped. Chapter maps differ between encodings.
+      card(book);
+      const select = $("#variant");
+      $(".recording").open = true;
+      const replacement = book.variants.findIndex(
+        (v) => v.id !== failed.id && v.tracks.length > 1,
+      );
+      select.selectedIndex =
+        replacement >= 0
+          ? replacement
+          : book.variants.findIndex((v) => v.id !== failed.id);
+      select.dispatchEvent(new Event("change"));
+      const note = document.createElement("p");
+      note.className = "note";
+      note.setAttribute("role", "alert");
+      note.textContent =
+        "Не удалось открыть " +
+        failed.format +
+        ". Выберите другую запись или повторите попытку.";
+      $(".recording").before(note);
+    },
+  });
+  if (active?.variants) active = preferredVariant(active);
   buildPlayer();
   if (active) {
     player.load(active);
@@ -1507,9 +1749,9 @@ async function start() {
     notice(connectionError || connected.notice);
   connected = null;
 }
-start();
+if (!shell || location.hash !== "#cabinet" || connected?.library) start();
 
-function metadataPanel(book) {
+function metadataPanel(book, picked) {
   const series = seriesOf(book);
   let info = series.length
     ? "<small>Серия · " + esc(series.join(" / ")) + "</small>"
@@ -1524,22 +1766,36 @@ function metadataPanel(book) {
       "</div>";
     return info;
   }
+  if (book.exportOnly)
+    return (
+      info +
+      '<p class="note">Встроенная читалка не поддерживает этот формат. Книгу можно отправить на устройство.</p>'
+    );
   if (book.variants?.length > 1) {
+    const audio = book.kind === "audio";
+    if (audio)
+      info +=
+        '<details class="recording"><summary>Запись · ' +
+        esc(picked.format) +
+        "</summary>";
     info +=
-      '<label class="select-book">Формат<select id="variant">' +
+      '<label class="select-book">' +
+      (audio ? "Формат записи" : "Формат для чтения") +
+      '<select id="variant">' +
       book.variants
         .map(
           (b, i) =>
             '<option value="' +
             i +
             '"' +
-            (active?.id === b.id ? " selected" : "") +
+            (picked.id === b.id ? " selected" : "") +
             ">" +
-            esc(b.format) +
+            esc(variantLabel(b)) +
             "</option>",
         )
         .join("") +
-      "</select></label>";
+      "</select></label>" +
+      (audio ? "</details>" : "");
   }
   return info;
 }

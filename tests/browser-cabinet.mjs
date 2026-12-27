@@ -39,7 +39,9 @@ async function start() {
     if (m.type() === "error") console.error(m.text().slice(0, 200));
   });
   await p.goto(
-    "chrome-extension://" + new URL(sw.url()).host + "/src/cabinet.html",
+    "chrome-extension://" +
+      new URL(sw.url()).host +
+      "/src/cabinet.html#cabinet",
   );
 }
 async function screenshot(name) {
@@ -55,23 +57,17 @@ const hasBooks = async () => {
   await p.waitForSelector(".texts .volume");
 };
 async function checkHall(folder, title, audio) {
-  await top("view");
-  const [hall] = await Promise.all([
-    ctx.waitForEvent("page", { timeout: 15000 }),
-    sheet("hall"),
-  ]);
+  await top("hall");
+  await p.waitForSelector("#hall:visible");
+  const hall = await (await p.locator("#hall").elementHandle()).contentFrame();
   try {
-    hall.on("pageerror", (e) => errors.push(e.message));
-    await hall.waitForURL(new URL("hall/index.html#cabinet", p.url()).href, {
-      timeout: 15000,
-    });
     await hall.waitForSelector(
       'body[data-ready="yes"], body[data-ready="list"]',
       {
         timeout: 20000,
       },
     );
-    await hall.locator("#folder-name").filter({ hasText: folder }).waitFor();
+    assert.equal(await hall.locator("#folder-name").textContent(), folder);
     await hall.locator('[data-act="search"]').click();
     await hall.locator(".find input").fill(title);
     await hall.locator("#results .result").filter({ hasText: title }).click();
@@ -82,7 +78,7 @@ async function checkHall(folder, title, audio) {
       const marker = hall.locator("#found-book.in-view");
       await marker.waitFor({ timeout: 15000 });
       const rect = await marker.boundingBox();
-      await hall.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      await p.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
     }
     await card.waitFor();
     assert.equal(await card.locator("h3").textContent(), title);
@@ -109,8 +105,7 @@ async function checkHall(folder, title, audio) {
         " from active folder OK",
     );
   } finally {
-    await hall.close();
-    await p.bringToFront();
+    await top("cabinet");
   }
 }
 async function sqlite() {
@@ -224,7 +219,8 @@ try {
   }
   assert.equal((await sqlite())[0], "SQLite format 3");
   console.log("Folder selection, catalog and SQLite OK");
-  await click(".console .play");
+  await click(".audio .case");
+  await sheet("start");
   await p.waitForSelector(".playing");
   await click(".console .mark");
   await p.waitForFunction(
@@ -308,7 +304,9 @@ try {
   );
   assert.equal(await p.locator(".audio .case").count(), 0);
   await top("roots");
-  assert.equal(await p.isChecked("#portable"), false);
+  assert.ok(
+    (await p.isChecked("#portable")) && (await p.isChecked("#history")),
+  );
   await sheet("close");
   await ctx.close();
   await start();

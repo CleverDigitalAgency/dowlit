@@ -1859,3 +1859,73 @@ body[data-theme="nordic"] .suggestions {
   max-height: calc(91dvh - 110px);
   margin: auto;
 }
+.book .recording summary {
+  cursor: pointer;
+  margin-top: 6px;
+  padding-block: 5px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.book .select-book {
+  font-size: 13px;
+  color: var(--faded);
+}
+.book .book-open {
+  margin-top: 14px;
+  gap: 6px;
+}
+.book-open button {
+  min-height: 42px;
+  padding-inline: 12px;
+  gap: 6px;
+}
+.book-open [data-act="send-book"] {
+  border-color: var(--rule);
+}
+
+/* The extension shell already provides navigation, folder and fullscreen. */
+.embedded #top .brand,
+.embedded #top i,
+.embedded #top [data-act="screen"],
+.embedded #top [hidden] {
+  display: none;
+}
+.embedded .hall-count {
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  white-space: pre;
+  color: var(--hud);
+  opacity: 0.86;
+}
+.embedded #top .directory {
+  border: 1px solid #fff1c940;
+  border-radius: 20px;
+}
+.embedded #top .directory span {
+  display: inline;
+}
+.embedded #top .directory span + svg {
+  display: none;
+}
+.embedded .book .book-open {
+  flex-wrap: wrap;
+}
+#console [data-act="choose-audio"] {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  width: auto;
+  padding: 0 14px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+@media (max-width: 1020px) {
+  .embedded .hall-count {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .embedded #top .directory span {
+    display: none;
+  }
+}
