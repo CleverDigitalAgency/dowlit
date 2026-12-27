@@ -60,6 +60,7 @@ const files = [
   "src/optimizer-resume.js",
   "src/zip-tracks.js",
   "src/mp3-health.js",
+  "src/optimizer-identities.js",
   "src/optimizer-links.js",
   "src/optimizer-health.js",
   "src/optimizer-zip.js",

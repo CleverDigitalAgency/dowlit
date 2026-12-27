@@ -196,6 +196,113 @@ test("confirmed tag changes and batch renames retain identity even with changed 
   assert.deepEqual(result.added, []);
 });
 
+test("tag edits follow the exact paths returned by the disk on a move and undo", async (t) => {
+  const { root, scan } = fixture(t);
+  const from = "Сергей/Шестой.mp3";
+  const to = "Сергей/Дозоры/001 — Шестой.mp3";
+  const original = from.normalize("NFD");
+  const written = to.normalize("NFD");
+  await seed(root, original, "old tags");
+  const before = (await scan()).file(original);
+  root.children.clear();
+  await seed(root, written, "new tags");
+  const moved = await scan({ renames: [{ from: original, to }] });
+  assert.equal(moved.file(written).localId, before.localId);
+  assert.notEqual(moved.file(written).fingerprint, before.fingerprint);
+  assert.deepEqual(moved.renames, [{ from: original, to: written }]);
+  assert.deepEqual(moved.missing, []);
+  assert.deepEqual(moved.added, []);
+
+  // The journal records NFC even when the previous scan observed NFD.
+  root.children.clear();
+  await seed(root, original, "old tags");
+  const restored = await scan({ renames: [{ from: to, to: from }] });
+  assert.equal(restored.file(original).localId, before.localId);
+  assert.deepEqual(restored.renames, [{ from: written, to: original }]);
+  assert.deepEqual(restored.missing, []);
+  assert.deepEqual(restored.added, []);
+});
+
+test("a confirmed edit through a Unicode alias bypasses a stale same-size cache", async (t) => {
+  const { root, scan } = fixture(t);
+  const path = "Йога.mp3";
+  const alias = path.normalize("NFD");
+  const handle = await seed(root, path, "abc");
+  const before = (await scan()).file(path);
+  handle.data = new Blob(["def"]);
+  const result = await scan({ renames: [{ from: alias, to: alias }] });
+  assert.equal(result.file(path).localId, before.localId);
+  assert.notEqual(result.file(path).fingerprint, before.fingerprint);
+  assert.deepEqual(result.renames, [{ from: path, to: path }]);
+});
+
+test("an ambiguous Unicode target never claims a confirmed edit without an exact match", async (t) => {
+  const { root, scan } = fixture(t);
+  const from = "old.mp3";
+  const to = "Йога/Май.mp3";
+  const a = "Йога".normalize("NFD") + "/Май.mp3";
+  const b = "Йога/" + "Май.mp3".normalize("NFD");
+  await seed(root, from, "original");
+  const before = (await scan()).file(from);
+  root.children.clear();
+  await seed(root, a, "first");
+  await seed(root, b, "second");
+  const ambiguous = await scan({ renames: [{ from, to }] });
+  assert.deepEqual(ambiguous.renames, []);
+  assert.equal(ambiguous.missing[0].localId, before.localId);
+  const exact = await scan({
+    renames: [{ from, to: a, localId: before.localId }],
+  });
+  assert.equal(exact.file(a).localId, before.localId);
+  assert.equal(exact.file(b).localId, ambiguous.file(b).localId);
+  assert.deepEqual(exact.missing, []);
+});
+
+test("conflicting Unicode aliases in a batch cannot displace exact edits", async (t) => {
+  const { root, scan } = fixture(t);
+  const from = "Май.mp3";
+  const to = "Чай.mp3";
+  await seed(root, from, "old");
+  await seed(root, "A.mp3", "first");
+  await seed(root, "B.mp3", "second");
+  const before = await scan();
+  root.children.clear();
+  await seed(root, "001.mp3", "unrelated");
+  await seed(root, "002.mp3", "retagged");
+  await seed(root, to, "new");
+  const moved = await scan({
+    renames: [
+      { from: from.normalize("NFD"), to: "001.mp3" },
+      { from, to: "002.mp3" },
+      { from: "A.mp3", to },
+      { from: "B.mp3", to: to.normalize("NFD") },
+    ],
+  });
+  assert.notEqual(moved.file("001.mp3").localId, before.file(from).localId);
+  assert.equal(moved.file("002.mp3").localId, before.file(from).localId);
+  assert.equal(moved.file(to).localId, before.file("A.mp3").localId);
+  assert.equal(moved.missing.length, 1);
+  assert.equal(moved.missing[0].localId, before.file("B.mp3").localId);
+});
+
+test("external moves between Unicode spellings still require matching contents", async (t) => {
+  const { root, scan } = fixture(t);
+  const path = "Чай.txt";
+  const alias = path.normalize("NFD");
+  await seed(root, path, "story");
+  const before = (await scan()).file(path);
+  root.children.clear();
+  await seed(root, alias, "story");
+  const moved = await scan();
+  assert.equal(moved.file(alias).localId, before.localId);
+  assert.deepEqual(moved.renames, [{ from: path, to: alias }]);
+  root.children.clear();
+  await seed(root, path, "replacement");
+  const changed = await scan();
+  assert.notEqual(changed.file(path).localId, before.localId);
+  assert.equal(changed.missing[0].localId, before.localId);
+});
+
 test("cancellation, read errors and unlinking do not publish incomplete inventories", async (t) => {
   const { root, scan, meta } = fixture(t);
   await seed(root, "a.txt", "a");

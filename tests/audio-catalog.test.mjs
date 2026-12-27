@@ -490,6 +490,109 @@ const audioBytes = Uint8Array.of(255, 251, 144, 0, ...new Uint8Array(512));
 const tagged = (fields) =>
   writeMetadata(audioBytes, fields, { filename: "chapter.mp3" });
 
+test("a tagged move between NFC and NFD paths keeps progress, chapters and download links across profiles", async (t) => {
+  const { root, scan, connect, downloads } = fixture(t);
+  connect("a");
+  const from = "Первый трек.mp3";
+  const to = "Семён/001 — Пролог.mp3";
+  const physical = to.normalize("NFD");
+  await seed(root, from.normalize("NFD"), audioBytes);
+  const [original] = (await scan("a")).editions;
+  await save(original, 37);
+  await root.removeEntry(from.normalize("NFD"));
+  await seed(root, physical, await tagged({ title: "Пролог" }));
+  await seed(root, "Семён/book.json".normalize("NFD"), '{"id":42}');
+  for (const localPath of [to, "Семён/book.json"])
+    downloads.push({
+      localRootId: "a",
+      localPath,
+      bookId: "42",
+      fileKey: localPath === to ? "chapter" : "metadata",
+      presence: "present",
+    });
+  const after = await scan("a", portable, [{ from, to }]);
+  connect("b");
+  for (const result of [after, await scan("b")]) {
+    assert.equal(result.editions.length, 1);
+    const [edition] = result.editions;
+    assert.equal(edition.id, original.id);
+    assert.equal(edition.tracks[0].path, physical);
+    assert.equal(edition.tracks[0].id, original.tracks[0].id);
+    assert.equal(edition.progress.position, 37);
+    assert.equal(edition.progress.bookmarks[0].trackId, original.tracks[0].id);
+    assert.equal(
+      edition.progress.history[0].events[0].trackId,
+      original.tracks[0].id,
+    );
+    assert.equal(edition.missingTracks, undefined);
+  }
+  const catalog = JSON.parse(await read(root, ".dowlit/catalog.json"));
+  assert.deepEqual(catalog.absent, []);
+  assert.deepEqual(catalog.files.map((f) => f.fileKey).sort(), [
+    "chapter",
+    "metadata",
+  ]);
+  assert.equal(downloads[0].localPath, to);
+});
+
+test("canonical spellings keep identical tracks distinct after copying a library", async () => {
+  const root = new MemoryDirectoryHandle();
+  const names = ["Первый.mp3", "Второй.mp3"];
+  for (const name of names) await seed(root, name.normalize("NFD"), audioBytes);
+  const initial = await buildIndex(root, await scanDirectory(root));
+  const copy = new MemoryDirectoryHandle();
+  for (const name of names) await seed(copy, name, audioBytes);
+  const updated = await buildIndex(copy, await scanDirectory(copy), {
+    previous: initial.files,
+  });
+  assert.deepEqual(updated.absent, []);
+  for (const file of updated.files)
+    assert.equal(
+      file.trackId,
+      initial.files.find((f) => f.path === file.path.normalize("NFD")).trackId,
+    );
+});
+
+test("exact paths take priority and ambiguous Unicode variants never share a chapter or saved download", async () => {
+  const root = new MemoryDirectoryHandle();
+  const nfc = "Мой трёхтомник.mp3";
+  const nfd = nfc.normalize("NFD");
+  const mixed = nfc.replace("ё", "ё".normalize("NFD"));
+  await seed(root, "old.mp3", audioBytes);
+  const original = await buildIndex(root, await scanDirectory(root));
+  await root.removeEntry("old.mp3");
+  for (const path of [nfc, nfd]) await seed(root, path, "new tags");
+  const rows = await scanDirectory(root);
+  const ambiguous = await buildIndex(root, rows, {
+    previous: original.files,
+    renames: [{ from: "old.mp3", to: mixed }],
+    saved: [{ localPath: mixed, fileKey: "unknown" }],
+  });
+  assert.equal(ambiguous.absent[0].trackId, original.files[0].trackId);
+  assert.ok(ambiguous.files.every((f) => !f.fileKey));
+  const exact = await buildIndex(root, rows, {
+    previous: original.files,
+    renames: [{ from: "old.mp3", to: nfd }],
+    saved: [{ localPath: nfd, fileKey: "exact" }],
+  });
+  const found = exact.files.find((f) => f.path === nfd);
+  const other = exact.files.find((f) => f.path === nfc);
+  assert.equal(found.fileKey, "exact");
+  assert.equal(found.trackId, original.files[0].trackId);
+  assert.notEqual(other.trackId, found.trackId);
+  assert.equal(other.fileKey, "");
+  const single = await buildIndex(root, rows.filter((r) => r.path === nfd), {
+    previous: exact.files,
+    saved: [
+      { localPath: nfd, fileKey: "exact" },
+      { localPath: nfc, fileKey: "different" },
+    ],
+  });
+  assert.equal(single.files[0].fileKey, "exact");
+  assert.equal(single.files[0].trackId, found.trackId);
+  assert.equal(single.absent[0].trackId, other.trackId);
+});
+
 test("explicit batch edits preserve changed-size chapters across an intervening scan and portable transfer", async (t) => {
   const { root, connect, scan, downloads } = fixture(t);
   connect("a");

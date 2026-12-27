@@ -3,13 +3,16 @@ import { attachProfile, savePortable } from "./portable-client.js";
 // No network requests, credentials, synthetic entries or separate playback state.
 import { applyBookInfo, localCover } from "./book-info.js";
 import { reconcileFiles, cachedInventory } from "./file-identity.js";
+import { recoveryCandidates } from "./optimizer-identities.js";
 import { db } from "./db.js";
 import { linkedBooks, narratorList } from "./audio-index.js";
 import {
   getLibraryDirectoryById,
   isLibrarySystemPath,
   applyRenames,
+  matchPaths,
   resolveFile,
+  resolveSpelling,
   scanDirectory,
   validateRelativePath,
   withLibraryLock,
@@ -416,12 +419,18 @@ export async function scanFolder(
       signal,
       onProgress,
       renames,
+      recover: options ? undefined : recoveryCandidates,
     });
-    const explicit = new Set(renames.map((r) => r.from));
+    const confirmed = [...renames, ...identity.repairs];
+    const explicit = new Set(confirmed.map((r) => r.from));
+    const source = matchPaths(
+      identity.renames.map((r) => r.from),
+      resolveSpelling(explicit),
+    );
     const detected = identity.renames
-      .filter((r) => !explicit.has(r.from))
+      .filter((r) => !explicit.has(source(r.from)))
       .map((r) => ({ ...r, external: true }));
-    const moves = [...renames, ...detected];
+    const moves = [...confirmed, ...detected];
     const warnings = [identity.warning];
     if (
       organize &&

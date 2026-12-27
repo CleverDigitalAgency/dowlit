@@ -2,7 +2,9 @@ import { db } from "./db.js";
 import {
   fileExtension,
   isLibrarySystemPath,
+  matchPaths,
   resolveFile,
+  resolveSpelling,
 } from "./local-files.js";
 import { commitFileIdentities } from "./reader-store.js";
 
@@ -100,7 +102,7 @@ export async function reconcileFiles(
   rootId,
   root,
   rows,
-  { renames = [], signal, onProgress } = {},
+  { renames = [], signal, onProgress, recover } = {},
 ) {
   signal?.throwIfAborted();
   const previous = await cachedInventory(rootId);
@@ -113,12 +115,35 @@ export async function reconcileFiles(
   const books = rows.filter(
     (row) => tracked.has(row.kind) && !isLibrarySystemPath(row.path),
   );
-  const edits = new Map(renames.map((move) => [move.to, move]));
+  // A disk may return a different Unicode spelling from the editor's target.
+  // Resolve both sides before choosing the fingerprint cache or assigning IDs.
+  const edits = new Map();
+  if (renames.length) {
+    const sourcePath = matchPaths(
+      renames.map((r) => r.from),
+      resolveSpelling(known.keys()),
+    );
+    const targetPath = matchPaths(
+      renames.map((r) => r.to),
+      resolveSpelling(books.map(byPath)),
+    );
+    for (const move of renames) {
+      const to = targetPath(move.to);
+      edits.set(to, { ...move, from: sourcePath(move.from), to });
+    }
+  }
+  const candidates =
+    recover &&
+    !renames.length &&
+    previous.missing.some((f) => f.kind === "audio")
+      ? await recover(rootId, root, previous, books)
+      : [];
+  const verify = new Set(candidates.map((r) => r.to));
   const files = [];
   for (const row of books) {
     signal?.throwIfAborted();
     const { path, size, lastModified, kind } = row;
-    const prior = edits.has(path) ? null : active.get(path);
+    const prior = edits.has(path) || verify.has(path) ? null : active.get(path);
     const fingerprint = await identify(root, row, prior, signal);
     files.push({
       path,
@@ -137,6 +162,21 @@ export async function reconcileFiles(
   }
   signal?.throwIfAborted();
 
+  const repairs = [];
+  if (candidates.length) {
+    const hashes = new Map(files.map((f) => [f.path, f.fingerprint]));
+    const changed = new Set(
+      candidates
+        .filter((r) => hashes.get(r.to) !== r.after)
+        .map((r) => r.editionId),
+    );
+    for (const { from, to, localId, editionId } of candidates) {
+      if (changed.has(editionId)) continue;
+      const move = { from, to, localId };
+      repairs.push(move);
+      edits.set(to, move);
+    }
+  }
   const used = new Set();
   const superseded = new Set();
   const moves = [];
@@ -326,5 +366,11 @@ export async function reconcileFiles(
   ]
     .filter(Boolean)
     .join(" ");
-  return { renames: moves, missing, added, warning: warning || undefined };
+  return {
+    renames: moves,
+    repairs,
+    missing,
+    added,
+    warning: warning || undefined,
+  };
 }

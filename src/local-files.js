@@ -32,6 +32,31 @@ const uuid = () => globalThis.crypto.randomUUID();
 const folded = (path) => path.normalize("NFC").toLocaleLowerCase("en-US");
 const isMissing = (error) => error?.name === "NotFoundError";
 
+// A volume may enumerate a name in a different Unicode form after writing.
+// Preserve exact names on volumes that can store both forms independently.
+export function resolveSpelling(paths) {
+  const exact = new Set(paths);
+  const unique = new Map();
+  for (const path of exact) {
+    if (typeof path !== "string") continue;
+    const key = path.normalize("NFC");
+    unique.set(key, unique.has(key) ? null : path);
+  }
+  return (path) =>
+    typeof path !== "string" || exact.has(path)
+      ? path
+      : (unique.get(path.normalize("NFC")) ?? path);
+}
+
+// Accept changes of spelling only when unambiguous in both directions.
+export function matchPaths(requested, resolve) {
+  const reverse = resolveSpelling(requested);
+  return (path) => {
+    const actual = resolve(path);
+    return actual === path || reverse(actual) === path ? actual : path;
+  };
+}
+
 export function validateRelativePath(path, { allowEmpty = false } = {}) {
   if (typeof path !== "string" || (!path && !allowEmpty))
     throw new Error("Укажите путь внутри выбранной папки");

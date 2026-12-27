@@ -2,7 +2,9 @@ import { db } from "./db.js";
 import { readMetadata } from "./metadata.js";
 import {
   isLibrarySystemPath,
+  matchPaths,
   resolveFile,
+  resolveSpelling,
   validateRelativePath,
 } from "./local-files.js";
 
@@ -355,6 +357,29 @@ export async function buildIndex(
   previous = previous.filter((f) => !isLibrarySystemPath(f.path));
   known = new Map([...known].filter(([, f]) => !isLibrarySystemPath(f.path)));
   saved = saved.filter((f) => !isLibrarySystemPath(f.localPath));
+  const inputs = new Map(rows.map((f) => [f.path, f]));
+  const diskPaths = new Set(inputs.keys());
+  for (const row of rows)
+    if (row.manifestBase) diskPaths.add(row.manifestBase + "/book.json");
+  const onDisk = resolveSpelling(diskPaths);
+  const byPath = new Map(previous.map((f) => [f.path, f]));
+  if (renames.length) {
+    const sourcePath = matchPaths(
+      renames.map((r) => r.from),
+      resolveSpelling(byPath.keys()),
+    );
+    const targetPath = matchPaths(renames.map((r) => r.to), onDisk);
+    renames = renames.map((r) => ({
+      ...r,
+      from: sourcePath(r.from),
+      to: targetPath(r.to),
+    }));
+  }
+  const savedPath = matchPaths(saved.map((f) => f.localPath), onDisk);
+  saved = saved.map((f) => {
+    const localPath = savedPath(f.localPath);
+    return localPath === f.localPath ? f : { ...f, localPath };
+  });
   // A completed batch can change tags (and therefore both size and hash)
   // while moving a track. Apply the explicit mapping *after* indexing old
   // paths: even a scan between the write and its acknowledgement may have
@@ -363,13 +388,20 @@ export async function buildIndex(
   const edited = new Set(
     renames.filter((r) => !r.external).map(({ to }) => to),
   );
-  const byPath = new Map(previous.map((f) => [f.path, f]));
   // Snapshot all sources before writing destinations, including A ↔ B swaps.
   const moves = renames
     .filter(({ from, to }) => from !== to && byPath.has(from))
     .map(({ from, to }) => ({ from, to, prior: byPath.get(from) }));
   for (const { from } of moves) byPath.delete(from);
   for (const { to, prior } of moves) byPath.set(to, prior);
+  // A copied library may change its Unicode form without an explicit move.
+  const previousPath = matchPaths(byPath.keys(), onDisk);
+  for (const [path, prior] of byPath) {
+    const actual = previousPath(path);
+    if (actual === path) continue;
+    byPath.delete(path);
+    byPath.set(actual, prior);
+  }
   // A displaced recording may return after a different file has occupied
   // its old path. A confirmed profile identity is stronger than a path hint.
   for (const row of rows) {
@@ -377,7 +409,6 @@ export async function buildIndex(
     if (prior) byPath.set(row.path, prior);
   }
   const downloads = new Map(saved.map((f) => [f.localPath, f]));
-  const inputs = new Map(rows.map((f) => [f.path, f]));
   // scanDirectory uses book.json for metadata and hides it in the file list.
   for (const path of new Set([...byPath.keys(), ...downloads.keys()])) {
     if (!path || inputs.has(path) || basename(path) !== "book.json") continue;
