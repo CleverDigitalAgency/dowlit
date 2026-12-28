@@ -2135,3 +2135,204 @@ p.layout-copy {
     flex-wrap: wrap;
   }
 }
+
+/* Keep the portable library toggle usable when extra file actions appear. */
+@media (min-width: 960px) {
+  .in-cabinet .workspace #main #local-content:not([hidden]) {
+    grid-template-columns: minmax(250px, 1fr) minmax(0, max-content);
+  }
+  .in-cabinet #local-content .layout-actions {
+    justify-content: flex-end;
+  }
+}
+@media (min-width: 760px) and (max-width: 959px) {
+  .in-cabinet .workspace #main #local-content:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .in-cabinet .workspace #main #local-content > .page-heading {
+    grid-column: 1;
+  }
+  .in-cabinet #main #local-content #portable {
+    grid-row: 2;
+  }
+}
+@media (max-width: 959px) {
+  #local-content .page-heading {
+    flex-wrap: wrap;
+  }
+  #local-content .layout-actions {
+    gap: 6px;
+    width: 100%;
+  }
+  #local-content .layout-actions .button {
+    white-space: normal;
+    flex: 1 1 auto;
+  }
+}
+
+#cleanup-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  width: min(530px, 96vw);
+  max-height: calc(100dvh - 26px);
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#cleanup-dialog header,
+#cleanup-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 16px 22px;
+  background: var(--white);
+}
+#cleanup-dialog header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+}
+#cleanup-dialog header > div {
+  min-width: 0;
+}
+#cleanup-scope {
+  margin: 0 0 3px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#cleanup-title {
+  font-size: 22px;
+  letter-spacing: -0.03em;
+  font-weight: 620;
+  line-height: 1.25;
+  margin: 0;
+}
+.cleanup-body {
+  min-height: 0;
+  padding: 18px 22px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#cleanup-dialog p {
+  margin: 0;
+}
+#cleanup-status {
+  font-weight: 600;
+  outline: none;
+}
+#cleanup-progress {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  height: 6px;
+  accent-color: var(--green);
+}
+.cleanup-stats {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.cleanup-stats div {
+  padding: 12px 16px;
+  font-size: 12px;
+}
+.cleanup-stats div + div {
+  border-left: 1px solid var(--border);
+}
+.cleanup-stats b {
+  display: block;
+  font-size: 24px;
+  color: var(--green);
+}
+#cleanup-dialog #cleanup-explain,
+#cleanup-result,
+#cleanup-details,
+#cleanup-dialog #cleanup-safe,
+#cleanup-dialog #cleanup-error {
+  margin-top: 12px;
+}
+#cleanup-details summary {
+  width: fit-content;
+  color: var(--green);
+  font-weight: 560;
+  cursor: pointer;
+}
+#cleanup-list,
+#cleanup-warnings {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+#cleanup-dialog li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+#cleanup-safe {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--green);
+}
+#cleanup-safe svg {
+  width: 17px;
+  height: 17px;
+}
+#cleanup-dialog footer {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+}
+#cleanup-notice {
+  margin-right: auto;
+  font-size: 12px;
+}
+#cleanup-notice,
+#cleanup-warnings,
+#cleanup-error {
+  color: var(--danger);
+}
+#cleanup-dialog .button {
+  font-size: 13px;
+}
+#cleanup-confirm {
+  color: var(--white);
+  background: var(--danger);
+}
+#cleanup-confirm:hover {
+  background: color-mix(in srgb, var(--danger) 90%, var(--ink));
+}
+@media (max-width: 450px), (max-height: 520px) {
+  #cleanup-dialog header,
+  #cleanup-dialog footer,
+  .cleanup-body {
+    padding: 12px 14px;
+    gap: 6px;
+  }
+  #cleanup-title {
+    font-size: 19px;
+  }
+  .cleanup-stats div,
+  #cleanup-dialog .button {
+    padding: 9px 10px;
+  }
+}
+@media (max-width: 410px) {
+  #cleanup-notice {
+    width: 100%;
+  }
+  #cleanup-dialog .button {
+    flex: 1;
+  }
+}

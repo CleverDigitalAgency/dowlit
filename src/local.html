@@ -29,7 +29,7 @@
           <span class="brand-mark" aria-hidden="true">d<span>↓</span></span>
           <span class="brand-name">dowlit</span>
           <span class="version" id="app-version" title="Версия расширения"
-            >1.11.1</span
+            >1.11.3</span
           >
         </a>
         <nav>
@@ -169,6 +169,16 @@
                 >
                   <span data-icon="sparkles"></span
                   ><span id="optimize-label">Оптимизировать</span>
+                </button>
+                <button
+                  type="button"
+                  class="button button-outline"
+                  id="cleanup-library"
+                  data-action="cleanup"
+                  aria-haspopup="dialog"
+                  title="Проверить пустые папки и квитанции завершённых загрузок во всей библиотеке"
+                >
+                  Очистка
                 </button>
                 <button
                   type="button"
@@ -402,6 +412,85 @@
         </main>
       </div>
     </div>
+    <dialog
+      id="cleanup-dialog"
+      aria-labelledby="cleanup-title"
+      aria-describedby="cleanup-scope cleanup-safe"
+    >
+      <header>
+        <div>
+          <div class="eyebrow" id="cleanup-scope"></div>
+          <h2 id="cleanup-title">Убрать остатки</h2>
+        </div>
+        <button
+          id="cleanup-close"
+          class="icon-button"
+          type="button"
+          aria-label="Закрыть"
+        >
+          <span data-icon="x"></span>
+        </button>
+      </header>
+      <section class="cleanup-body">
+        <p id="cleanup-status" role="status" tabindex="-1" autofocus></p>
+        <progress
+          id="cleanup-progress"
+          aria-labelledby="cleanup-status"
+        ></progress>
+        <div id="cleanup-review" hidden>
+          <div class="cleanup-stats" id="cleanup-counts">
+            <div><b id="cleanup-folders"></b>Пустые папки</div>
+            <div><b id="cleanup-receipts"></b>Квитанции загрузок</div>
+          </div>
+          <p id="cleanup-explain">
+            Квитанции — служебные файлы завершённых загрузок. На дисках exFAT
+            они могут занимать много места.
+          </p>
+          <details id="cleanup-details">
+            <summary>Список папок</summary>
+            <ul id="cleanup-list"></ul>
+          </details>
+        </div>
+        <div id="cleanup-result" role="status" hidden></div>
+        <ul id="cleanup-warnings" hidden></ul>
+        <p id="cleanup-safe">
+          <span data-icon="shield"></span>
+          Книги, история, настройки и резервные копии сохранятся.
+        </p>
+        <p id="cleanup-error" role="alert" hidden></p>
+      </section>
+      <footer>
+        <span id="cleanup-notice" hidden>Удаление без корзины</span>
+        <button id="cleanup-stop" type="button" class="button button-outline">
+          Остановить
+        </button>
+        <button
+          id="cleanup-cancel"
+          type="button"
+          class="button button-outline"
+          hidden
+        >
+          Отмена
+        </button>
+        <button
+          id="cleanup-confirm"
+          type="button"
+          class="button"
+          aria-describedby="cleanup-scope cleanup-counts cleanup-notice"
+          hidden
+        >
+          Убрать
+        </button>
+        <button
+          id="cleanup-done"
+          type="button"
+          class="button button-primary"
+          hidden
+        >
+          Готово
+        </button>
+      </footer>
+    </dialog>
     <dialog id="optimizer-dialog" aria-labelledby="opt-title">
       <header>
         <div>

@@ -337,6 +337,66 @@ export function playableProgress(
   return { ...state, trackId: track.id, position: 0 };
 }
 
+const isSidecar = (path) => /(^|\/)book\.json$/.test(path);
+
+// scanDirectory consumes book.json but records its directory as enumerated
+// by the volume. Older scans could also retain the spelling used at write
+// time. A folder containing just a sidecar has no visible row, so check
+// both handles before treating two accessible names as one file.
+export async function sidecarAliases(root, rows, paths, signal) {
+  const observed = new Set();
+  for (const { manifestBase } of rows)
+    if (typeof manifestBase === "string")
+      observed.add(manifestBase ? manifestBase + "/book.json" : "book.json");
+  const onDisk = resolveSpelling(observed);
+  const visible = new Set([...observed].map((p) => p.normalize("NFC")));
+  const standalone = new Map();
+  const handles = new Map();
+  async function lookup(path) {
+    if (!handles.has(path))
+      handles.set(
+        path,
+        resolveFile(root, path).catch((error) => {
+          if (error.name !== "NotFoundError") throw error;
+          return null;
+        }),
+      );
+    return handles.get(path);
+  }
+  const aliases = new Map();
+  for (const path of new Set(paths)) {
+    if (!isSidecar(path)) continue;
+    const key = path.normalize("NFC");
+    let actual = onDisk(path);
+    if (actual === path && visible.has(key)) continue;
+    signal?.throwIfAborted();
+    const source = await lookup(path);
+    // With no sibling file to carry manifestBase, prefer the resolved path,
+    // then a live scan entry. Do not collapse separately enumerated names.
+    if (!visible.has(key)) {
+      if (!source) continue;
+      const resolved = (await root.resolve?.(source))?.join("/");
+      if (!standalone.has(key))
+        standalone.set(
+          key,
+          resolved?.normalize("NFC") === key ? resolved : path,
+        );
+      actual = standalone.get(key);
+      if (actual === path) continue;
+    }
+    if (source) {
+      const target = await lookup(actual);
+      if (
+        !target ||
+        (source !== target && !(await source.isSameEntry?.(target)))
+      )
+        continue;
+    }
+    aliases.set(path, actual);
+  }
+  return aliases;
+}
+
 // Rows must come from a complete scan. Browser handles, account IDs, absolute
 // paths, and download URLs are deliberately not retained in the snapshot.
 export async function buildIndex(
@@ -358,25 +418,29 @@ export async function buildIndex(
   known = new Map([...known].filter(([, f]) => !isLibrarySystemPath(f.path)));
   saved = saved.filter((f) => !isLibrarySystemPath(f.localPath));
   const inputs = new Map(rows.map((f) => [f.path, f]));
-  const diskPaths = new Set(inputs.keys());
-  for (const row of rows)
-    if (row.manifestBase) diskPaths.add(row.manifestBase + "/book.json");
-  const onDisk = resolveSpelling(diskPaths);
+  const onDisk = resolveSpelling(inputs.keys());
   const byPath = new Map(previous.map((f) => [f.path, f]));
   if (renames.length) {
     const sourcePath = matchPaths(
       renames.map((r) => r.from),
       resolveSpelling(byPath.keys()),
     );
-    const targetPath = matchPaths(renames.map((r) => r.to), onDisk);
+    const targetPath = matchPaths(
+      renames.map((r) => r.to),
+      onDisk,
+    );
     renames = renames.map((r) => ({
       ...r,
       from: sourcePath(r.from),
-      to: targetPath(r.to),
+      to: isSidecar(r.to) ? r.to : targetPath(r.to),
     }));
   }
-  const savedPath = matchPaths(saved.map((f) => f.localPath), onDisk);
+  const savedPath = matchPaths(
+    saved.map((f) => f.localPath),
+    onDisk,
+  );
   saved = saved.map((f) => {
+    if (isSidecar(f.localPath)) return f;
     const localPath = savedPath(f.localPath);
     return localPath === f.localPath ? f : { ...f, localPath };
   });
@@ -397,6 +461,7 @@ export async function buildIndex(
   // A copied library may change its Unicode form without an explicit move.
   const previousPath = matchPaths(byPath.keys(), onDisk);
   for (const [path, prior] of byPath) {
+    if (isSidecar(path)) continue;
     const actual = previousPath(path);
     if (actual === path) continue;
     byPath.delete(path);
@@ -409,6 +474,29 @@ export async function buildIndex(
     if (prior) byPath.set(row.path, prior);
   }
   const downloads = new Map(saved.map((f) => [f.localPath, f]));
+  const aliases = await sidecarAliases(
+    root,
+    rows,
+    [...inputs.keys(), ...downloads.keys(), ...byPath.keys()],
+    signal,
+  );
+  for (const [alias, actual] of aliases) {
+    for (const map of [inputs, byPath, downloads]) {
+      const row = map.get(alias);
+      if (!row) continue;
+      const exact = map.get(actual);
+      // Prefer a live exact link. A duplicate left by 1.11.0 may lack
+      // the download key while its alternate spelling still has it.
+      if (
+        !exact ||
+        (!exact.fileKey &&
+          row.fileKey &&
+          (!exact.bookId || exact.bookId === row.bookId))
+      )
+        map.set(actual, row);
+      map.delete(alias);
+    }
+  }
   // scanDirectory uses book.json for metadata and hides it in the file list.
   for (const path of new Set([...byPath.keys(), ...downloads.keys()])) {
     if (!path || inputs.has(path) || basename(path) !== "book.json") continue;

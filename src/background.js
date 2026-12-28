@@ -825,7 +825,7 @@ async function getState() {
       ).length,
       failed: jobs.filter((j) => j.status === "failed").length,
     },
-    version: chrome.runtime.getManifest?.().version || "1.11.1",
+    version: chrome.runtime.getManifest?.().version || "1.11.3",
   };
 }
 let nextPlanCleanupAt = 0;

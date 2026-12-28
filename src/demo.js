@@ -251,7 +251,7 @@ export function createDemoState() {
       error: null,
     },
     stats: { total: 12, downloaded: 3, new: 3, active: 2, failed: 1 },
-    version: "1.11.1",
+    version: "1.11.3",
     jobs: [
       {
         id: "demo-1",

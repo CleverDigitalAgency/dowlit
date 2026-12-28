@@ -156,10 +156,22 @@ function entry(row) {
     ...audioDetails(row),
   };
 }
+// A check on the original, completed receipt. Never persist the URL or
+// browser download ID used to create its opaque directory name.
+function portableReceipt(value) {
+  check(typeof value?.key === "string" && /^[0-9a-f]{64}$/.test(value.key));
+  check(
+    Number.isInteger(value.crc) && value.crc >= 0 && value.crc <= 0xffffffff,
+  );
+  return { key: value.key, crc: value.crc, path: path(value.path) };
+}
 function savedFile(row) {
   return {
     ...entry(row),
     localPath: path(row.localPath),
+    ...(row.receipt !== undefined
+      ? { receipt: portableReceipt(row.receipt) }
+      : {}),
     localSize: number(row.localSize ?? row.size),
     localModifiedAt: row.localModifiedAt
       ? number(row.localModifiedAt)

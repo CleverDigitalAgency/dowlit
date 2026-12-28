@@ -1,3 +1,6 @@
+import { pruneVacated } from "./cleanup-folders.js";
+import { assertPortableUndo } from "./portable-journal.js";
+import { savePortable } from "./portable-client.js";
 import { db } from "./db.js";
 import {
   backupFile,
@@ -703,6 +706,7 @@ async function run(root, rootId, opts, task) {
       onProgress,
       signal,
       copySource: opts.copySource,
+      retired: new Set(),
       moves: [],
       manifests: [],
       links: (await store.all("files")).filter((f) => f.localRootId === rootId),
@@ -748,6 +752,17 @@ async function run(root, rootId, opts, task) {
       } catch (e) {
         result.errors.push("Обновите папку. " + e.message);
       }
+    // scanFolder publishes the index before the final journal checkpoint.
+    // Flush again after commit so closing Chrome now cannot lose the last book.
+    if (
+      state.started &&
+      store === db &&
+      refresh === publish &&
+      state.finalJournal &&
+      !result.errors.length
+    )
+      result.journalWarning = await savePortable(rootId);
+    await pruneVacated(root, state.retired, result, signal);
     return result;
   });
 }
@@ -776,11 +791,17 @@ export function forgetOptimization(rootId, batch, store = db) {
   );
 }
 
+function retiredPaths(state, journal) {
+  for (const step of journal.steps)
+    if (step.done && step.from && step.from !== step.to)
+      state.retired.add(step.from);
+}
 async function commitJournal(state, journal, resumable) {
   journal.complete = true;
   await state.store.put("meta", journal);
   if (resumable)
     await advanceBatch(state.rootId, journal.batch, journal.index, state.store);
+  retiredPaths(state, journal);
   if (resumable) (state.committed ??= []).push(journal);
 }
 async function finishBook(state, result, journal, resumable) {
@@ -909,6 +930,7 @@ async function restoreMoves(state, journal) {
       if (record) state.manifests.push({ record, path: step.to });
     }
   }
+  retiredPaths(state, journal);
   state.started = true;
 }
 // Reopening must not trust an old selection or replay completed operations.
@@ -1021,7 +1043,10 @@ async function undoStep(state, journal, step, preview = false) {
     const entry = step.recordKey && (await store.get("files", step.recordKey));
     if (entry && !samePath(entry.localPath, to)) throw Error(changed);
     if (preview) return;
-    if (handle) await removePath(root, to, handle, snapshot, signal);
+    if (handle) {
+      await removePath(root, to, handle, snapshot, signal);
+      state.retired.add(to);
+    }
     if (entry) await store.delete("files", step.recordKey);
     return;
   }
@@ -1069,7 +1094,7 @@ async function undoStep(state, journal, step, preview = false) {
   if (preview) return;
   if (needsRestore) {
     await writeFileSafely(root, from, backup, {
-      backup: false,
+      backup: !!journal.imported && !!exists,
       overwrite: !!exists,
       signal,
       alreadyLocked: true,
@@ -1082,7 +1107,10 @@ async function undoStep(state, journal, step, preview = false) {
     throw Error("Не удалось проверить восстановленный файл.");
   if (target && to !== from) {
     await unchanged(root, from, restored, file);
+    if (journal.imported && after !== original)
+      await backupFile(root, to, snapshot, signal);
     await removePath(root, to, target, snapshot, signal);
+    state.retired.add(to);
   }
   if (step.savedKey) {
     const record = await store.get("files", step.savedKey);
@@ -1108,6 +1136,20 @@ export async function undoOptimization(root, rootId, batch, opts = {}) {
     if (pending && pending.batch !== batch)
       throw Error("Сначала завершите или сбросьте текущий план.");
     const busy = busyBooks(await store.all("jobs"), rootId);
+    if (last.books.some((j) => j.imported)) {
+      if (JSON.stringify(opts.reviewedBooks) !== JSON.stringify(last.books))
+        throw Error(
+          "Сверьте пути в перенесённом журнале и подтвердите восстановление.",
+        );
+      await assertPortableUndo(root, rootId, last.books, store, signal);
+      // Validate the entire imported batch before writing even one book.
+      for (const journal of last.books) {
+        if (journal.steps.some((step) => busy.has(String(step.bookId))))
+          throw Error("Дождитесь завершения загрузок.");
+        for (const step of journal.steps)
+          await undoStep(state, journal, step, true);
+      }
+    }
     for (const [i, journal] of last.books.entries()) {
       if (journal.steps.some((step) => busy.has(String(step.bookId))))
         throw Error("Дождитесь завершения загрузок.");

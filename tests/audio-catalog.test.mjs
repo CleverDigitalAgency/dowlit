@@ -535,6 +535,94 @@ test("a tagged move between NFC and NFD paths keeps progress, chapters and downl
   assert.equal(downloads[0].localPath, to);
 });
 
+test("old Mac aliases for one book.json retain its download key under the enumerated spelling", async (t) => {
+  const root = new MemoryDirectoryHandle();
+  const target = "Мой дом/book.json";
+  const actual = target.normalize("NFD");
+  const metadata = await seed(root, actual, '{"id":22}');
+  await seed(root, actual.replace("book.json", "cover.jpg"), "art");
+  const rows = await scanDirectory(root);
+  const same = t.mock.fn(async (other) => other === metadata);
+  const lookup = root.getDirectoryHandle.bind(root);
+  t.mock.method(root, "getDirectoryHandle", async (name) =>
+    name === "Мой дом"
+      ? {
+          getFileHandle: async () => ({
+            getFile: () => metadata.getFile(),
+            isSameEntry: same,
+          }),
+        }
+      : lookup(name),
+  );
+  const stale = {
+    kind: "asset",
+    extension: "json",
+    path: target,
+    bookId: "22",
+    fileKey: "metadata",
+    size: (await metadata.getFile()).size,
+  };
+  const exact = { ...stale, path: actual, fileKey: "" };
+  const scan = async (previous) => {
+    const { files } = await buildIndex(root, rows, { previous });
+    const manifests = files.filter((f) => f.extension === "json");
+    assert.deepEqual(
+      manifests.map((f) => [f.path, f.fileKey]),
+      [[actual, "metadata"]],
+    );
+    return files;
+  };
+  const repaired = await scan([exact, stale]);
+  assert.equal(same.mock.callCount(), 1);
+  await scan(repaired);
+  assert.equal(same.mock.callCount(), 1);
+  await scan([stale, exact]);
+});
+
+test("a distinct book.json in an otherwise empty folder is not merged by Unicode spelling", async () => {
+  const root = new MemoryDirectoryHandle();
+  const one = "Мой дом/book.json";
+  const two = one.normalize("NFD");
+  for (const name of [one, two]) await seed(root, name, "{}");
+  await seed(root, two.replace("book.json", "chapter.txt"), "text");
+  const rows = await scanDirectory(root);
+  assert.equal(rows.length, 1);
+  const saved = [one, two].map((localPath, i) => ({
+    localPath,
+    fileKey: "metadata-" + i,
+  }));
+  const { files } = await buildIndex(root, rows, { saved });
+  assert.deepEqual(
+    files.filter((f) => f.extension === "json").map((f) => [f.path, f.fileKey]),
+    [
+      [one, "metadata-0"],
+      [two, "metadata-1"],
+    ],
+  );
+});
+
+test("an isolated book.json follows the resolved physical name even without visible rows", async (t) => {
+  const root = new MemoryDirectoryHandle();
+  const path = "Мой дом/book.json";
+  const actual = path.normalize("NFD");
+  const handle = await seed(root, actual, "{}");
+  const lookup = root.getDirectoryHandle.bind(root);
+  t.mock.method(root, "getDirectoryHandle", (name) =>
+    lookup(name.normalize("NFD")),
+  );
+  root.resolve = async (file) => (file === handle ? actual.split("/") : null);
+  const rows = await scanDirectory(root);
+  assert.equal(rows.length, 0);
+  const { files } = await buildIndex(root, rows, {
+    previous: [{ path: actual, kind: "asset", size: 2 }],
+    saved: [{ localPath: path, fileKey: "metadata" }],
+  });
+  assert.deepEqual(
+    files.map((f) => [f.path, f.fileKey]),
+    [[actual, "metadata"]],
+  );
+});
+
 test("canonical spellings keep identical tracks distinct after copying a library", async () => {
   const root = new MemoryDirectoryHandle();
   const names = ["Первый.mp3", "Второй.mp3"];
@@ -581,13 +669,17 @@ test("exact paths take priority and ambiguous Unicode variants never share a cha
   assert.equal(found.trackId, original.files[0].trackId);
   assert.notEqual(other.trackId, found.trackId);
   assert.equal(other.fileKey, "");
-  const single = await buildIndex(root, rows.filter((r) => r.path === nfd), {
-    previous: exact.files,
-    saved: [
-      { localPath: nfd, fileKey: "exact" },
-      { localPath: nfc, fileKey: "different" },
-    ],
-  });
+  const single = await buildIndex(
+    root,
+    rows.filter((r) => r.path === nfd),
+    {
+      previous: exact.files,
+      saved: [
+        { localPath: nfd, fileKey: "exact" },
+        { localPath: nfc, fileKey: "different" },
+      ],
+    },
+  );
   assert.equal(single.files[0].fileKey, "exact");
   assert.equal(single.files[0].trackId, found.trackId);
   assert.equal(single.absent[0].trackId, other.trackId);

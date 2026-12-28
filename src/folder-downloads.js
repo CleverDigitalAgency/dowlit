@@ -147,8 +147,9 @@ async function partFile(dir) {
     throw error;
   }
 }
-async function exclusive(root, key, action) {
+async function exclusive(root, key, action, idleOnly = false) {
   const name = `dowlit-download:${getLibraryRootId(root) || root.name}:${key}`;
+  if (idleOnly && locks.has(name)) return false;
   const previous = locks.get(name) || Promise.resolve();
   let release;
   const current = new Promise((resolve) => {
@@ -157,6 +158,12 @@ async function exclusive(root, key, action) {
   locks.set(name, current);
   await previous;
   try {
+    if (idleOnly && globalThis.navigator?.locks)
+      return await navigator.locks.request(
+        name,
+        { ifAvailable: true },
+        (lock) => (lock ? action() : false),
+      );
     if (globalThis.navigator?.locks)
       return await navigator.locks.request(name, action);
     return await action();
@@ -166,6 +173,12 @@ async function exclusive(root, key, action) {
   }
 }
 
+// A maintenance pass must neither wait for a live download nor open a
+// second writer. The download lock always precedes the library lock.
+export const withIdleDownload = (root, key, action) =>
+  exclusive(root, key, action, true);
+export const folderReceiptKey = async (job) => (await identity(job)).key;
+
 // CRC is a recovery identity check, not a cryptographic assertion about LitRes.
 const crcTable = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
@@ -174,7 +187,7 @@ for (let n = 0; n < 256; n++) {
     value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
   crcTable[n] = value;
 }
-async function crcFile(file, signal) {
+export async function crcFile(file, signal) {
   let crc = 0xffffffff;
   const reader = file.stream().getReader();
   try {
@@ -218,6 +231,7 @@ function result(receipt, resumedBytes = 0) {
     mime: receipt.mime || "",
     resumedBytes,
     receiptKey: receipt.key,
+    receiptCrc: receipt.crc,
   };
 }
 // Each track owns a small receipt. Keep the parent bounded even for books

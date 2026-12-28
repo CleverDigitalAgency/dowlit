@@ -124,6 +124,29 @@ async function inventory() {
   }, library);
 }
 
+// Only the synthetic OPFS library. Files alone cannot tell us whether a
+// successful archive removal left its containing directory behind.
+async function storyFolders(recreate = false) {
+  return page.evaluate(
+    async ({ library, story, recreate }) => {
+      const root = await (
+        await navigator.storage.getDirectory()
+      ).getDirectoryHandle(library);
+      const book = await root.getDirectoryHandle(story);
+      if (recreate) {
+        await book.getDirectoryHandle("mp3-zip", { create: true });
+        // This unrelated empty folder is not in the optimization journal.
+        await book.getDirectoryHandle("Мои заметки", { create: true });
+      }
+      const names = [];
+      for await (const [name, handle] of book.entries())
+        if (handle.kind === "directory") names.push(name);
+      return names.sort();
+    },
+    { library, story, recreate },
+  );
+}
+
 async function progress(seed = false) {
   return page.evaluate(
     async ({ seed, story }) => {
@@ -204,7 +227,9 @@ try {
   page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(
-    "chrome-extension://" + new URL(worker.url()).host + "/src/cabinet.html#cabinet",
+    "chrome-extension://" +
+      new URL(worker.url()).host +
+      "/src/cabinet.html#cabinet",
   );
   await seed();
   const before = await inventory();
@@ -457,6 +482,59 @@ try {
     if (name.endsWith(".zip"))
       assert.deepEqual(beforePending.backups[name], data);
   }
+  assert.deepEqual(await storyFolders(), ["mp3-128"]);
+
+  // Recreate a leftover from an older version. The whole-library preview
+  // must show the journaled path even with a different book selected.
+  const leftovers = await storyFolders(true);
+  assert.deepEqual(leftovers, ["mp3-128", "mp3-zip", "Мои заметки"]);
+  await second.locator(".local-book-select").check();
+  const cleanup = frame.locator("#cleanup-library");
+  const review = frame.locator("#cleanup-dialog[open]");
+  const remove = review.locator("#cleanup-confirm");
+  await cleanup.click();
+  await remove.waitFor();
+  assert.match(
+    await review.locator("#cleanup-scope").innerText(),
+    /Вся библиотека/,
+  );
+  assert.equal(await review.locator("#cleanup-folders").innerText(), "1");
+  assert.equal(await review.locator("#cleanup-receipts").innerText(), "0");
+  await review.locator("#cleanup-details summary").click();
+  await review.locator("#cleanup-list li").waitFor();
+  assert.deepEqual(await review.locator("#cleanup-list li").allTextContents(), [
+    story + "/mp3-zip",
+  ]);
+  await screenshot("cleanup");
+  await review.locator("#cleanup-cancel").click();
+  await idle();
+  assert.deepEqual(await storyFolders(), leftovers);
+  assert.deepEqual(await inventory(), permanent);
+
+  await cleanup.click();
+  await remove.click();
+  await review.locator("#cleanup-result").waitFor();
+  assert.match(
+    await review.locator("#cleanup-result").innerText(),
+    /Удалено папок · 1/,
+  );
+  await review.locator("#cleanup-done").click();
+  await idle();
+  assert.deepEqual(await storyFolders(), ["mp3-128", "Мои заметки"]);
+  assert.deepEqual(await inventory(), permanent);
+  await cleanup.click();
+  await review.locator("#cleanup-done").waitFor();
+  assert.equal(
+    await review.locator("#cleanup-status").innerText(),
+    "Нечего удалять",
+  );
+  assert.ok(await remove.isHidden());
+  await page.keyboard.press("Escape");
+  await idle();
+  await second.locator(".local-book-select").uncheck();
+  console.log(
+    "Cleanup: automatic removal, preview, cancel, apply and empty repeat OK",
+  );
   assert.deepEqual(await progress(), originalState);
   await optimize.click();
   await dialog.locator("#opt-undo").click();
@@ -495,6 +573,119 @@ try {
     true,
   );
   await close();
+  // Exercise a real OPFS receipt, catalog refresh, IndexedDB records, and
+  // both Web Locks in the packaged extension. No network or user profile.
+  const receipt = await page.evaluate(async (other) => {
+    const { db } = await import("./db.js");
+    const { startFolderDownload } = await import("./folder-downloads.js");
+    const { getLibraryDirectoryById, scanDirectory } =
+      await import("./local-files.js");
+    const rootId = document
+      .querySelector("#files")
+      .contentWindow.dowlitFiles.root();
+    const root = await getLibraryDirectoryById(rootId);
+    const path = other + "/example.txt";
+    const id = "test-receipt",
+      downloadId = "folder:example";
+    const job = {
+      id,
+      folderRootId: rootId,
+      accountId: "demo",
+      bookId: "502",
+      fileKey: "test",
+      format: "txt",
+      path,
+      size: 10,
+      url: "https://www.litres.ru/download_book/502/456/example.txt",
+    };
+    const transfer = await startFolderDownload(job, root, {
+      fetchImpl: async () =>
+        new Response("0123456789", {
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": "10",
+          },
+        }),
+    });
+    const details = { bytesReceived: transfer.size, totalBytes: transfer.size };
+    await db.put("jobs", {
+      ...job,
+      ...details,
+      downloadId,
+      status: "completed",
+    });
+    await db.put("meta", {
+      key: "transfer:" + downloadId,
+      id: downloadId,
+      ...details,
+      path: transfer.path,
+      job,
+      state: "complete",
+    });
+    await db.put("files", {
+      ...job,
+      key: id,
+      downloadId,
+      state: "completed",
+      localRootId: rootId,
+      presence: "present",
+      presenceSource: "filesystem",
+      localPath: transfer.path,
+    });
+    const files = (await scanDirectory(root)).map(({ handle, ...row }) => row);
+    const updated = await chrome.runtime.sendMessage({
+      action: "recordLocalScan",
+      rootId,
+      files,
+    });
+    if (!updated?.ok) throw Error(updated?.error || "Missing index");
+    return { rootId, key: transfer.receiptKey, id, path };
+  }, other);
+  const afterWrite = await inventory();
+  await cleanup.click();
+  await review.locator("#cleanup-progress").waitFor({ state: "hidden" });
+  assert.equal(await review.locator("#cleanup-receipts").innerText(), "1");
+  const viewport = page.viewportSize();
+  for (const width of [760, 950, 1050, 1250]) {
+    await page.setViewportSize({ width, height: 560 });
+    assert.ok(await remove.isVisible());
+    const bounds = await remove.boundingBox();
+    assert.ok(
+      bounds &&
+        bounds.y + bounds.height <= 560 &&
+        bounds.x + bounds.width <= width,
+    );
+    assert.ok(await review.evaluate((d) => d.scrollWidth <= d.clientWidth + 1));
+  }
+  await page.setViewportSize(viewport);
+  await screenshot("cleanup-receipt");
+  await remove.click();
+  await review.locator("#cleanup-result").waitFor();
+  assert.match(
+    await review.locator("#cleanup-result").innerText(),
+    /Квитанций · 1/,
+  );
+  await review.locator("#cleanup-done").click();
+  await idle();
+  assert.deepEqual(await inventory(), afterWrite);
+  assert.ok(
+    await page.evaluate(async ({ id, rootId, key }) => {
+      const { db } = await import("./db.js");
+      const { getLibraryDirectoryById } = await import("./local-files.js");
+      const root = await getLibraryDirectoryById(rootId);
+      const downloads = await (
+        await root.getDirectoryHandle(".dowlit-temp")
+      ).getDirectoryHandle("downloads");
+      for await (const name of downloads.keys()) if (name === key) return false;
+      return (
+        (await db.get("jobs", id))?.status === "completed" &&
+        (await db.get("files", id))?.presence === "present"
+      );
+    }, receipt),
+  );
+  console.log(
+    "Cleanup: OPFS receipt, IndexedDB, queue, saved files and compact layouts OK",
+  );
   // A separate, synthetic OPFS library exercises the standalone ZIP plan,
   // the local-only status and a single repair in a book with two problems.
   await page.goto(

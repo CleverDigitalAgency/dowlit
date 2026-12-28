@@ -1025,6 +1025,15 @@ async function applyFilePlan(
         });
       }
     }
+    if (renamed.length && !errors.length) {
+      const { pruneVacated } = await import("./cleanup-folders.js");
+      await pruneVacated(
+        root,
+        new Set(renamed.map((row) => row.from)),
+        result,
+        signal,
+      );
+    }
     return result;
   };
   return alreadyLocked ? action() : withLibraryLock(root, action);

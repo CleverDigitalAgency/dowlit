@@ -278,6 +278,45 @@ test("downloads completed after an earlier scan appear automatically, including 
   assert.equal(scans.length, 2);
 });
 
+test("a Mac cabinet scan publishes book.json once at its physical path and reuses the cache", async (t) => {
+  const { root, scans, links, meta } = fixture(t);
+  const sidecar = "Мой дом/book.json";
+  const story = "Мой дом/story.txt";
+  for (const [localPath, format, data] of [
+    [sidecar, "metadata", '{"id":22}'],
+    [story, "txt", "story"],
+  ]) {
+    await seed(root, localPath.normalize("NFD"), data);
+    links.push({
+      localRootId: "one",
+      localPath,
+      format,
+      presence: "present",
+      bookId: "22",
+      fileKey: format,
+    });
+  }
+  const lookup = root.getDirectoryHandle.bind(root);
+  t.mock.method(root, "getDirectoryHandle", (name, options) =>
+    lookup(name.normalize("NFD"), options),
+  );
+  links.push({ ...links[0], localPath: sidecar.normalize("NFD") });
+  await loadCabinet("one");
+  const manifests = (files) => files.filter((r) => r.kind === "asset");
+  const actual = sidecar.normalize("NFD");
+  assert.deepEqual(
+    manifests(scans[0].files).map((r) => r.path),
+    [actual],
+  );
+  const indexed = manifests(meta.get("audio-index:one").files);
+  assert.deepEqual(
+    indexed.map((r) => [r.path, r.fileKey]),
+    [[actual, "metadata"]],
+  );
+  await loadCabinet("one");
+  assert.equal(scans.length, 1);
+});
+
 test("cached legacy shelves publish the catalog, bookmarks and history once, then respect opt-out", async (t) => {
   const { root, scans, meta } = fixture(t);
   await seed(root, "story.txt", "plain");

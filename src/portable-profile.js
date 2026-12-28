@@ -9,6 +9,7 @@ import {
   withSnapshot,
 } from "./portable-snapshot.js";
 import { decodeDownloads, encodeDownloads } from "./portable-downloads.js";
+import { decodeJournals, encodeJournals } from "./portable-journal.js";
 
 const filename = "profile.json";
 const invalid = () =>
@@ -144,7 +145,11 @@ export async function prepareProfile(rootId, { validate, apply }) {
     // transaction is durable, and no saver may replace the source until the
     // settings and offline account have been installed as well.
     if (!bound)
-      await db.importProfile({ ...profile, restorePending: true }, downloads);
+      await db.importProfile(
+        { ...profile, restorePending: true },
+        downloads,
+        decodeJournals(value.optimizer, rootId, profile.libraryId, downloads),
+      );
     await apply(settings, selected?.account, rootId);
     await db.put("meta", profile);
     return {
@@ -162,7 +167,8 @@ export async function saveProfile(rootId, settings, owner) {
     const history = catalogOptions(config, binding).history;
     const primary = await db.get("meta", "local-library-root");
     const isMain = primary ? primary.rootId === rootId : binding.fallback;
-    const { jobs, files, books, checks } = await db.downloadSnapshot();
+    const { jobs, files, books, checks, journals, pendingBatch } =
+      await db.downloadSnapshot(rootId);
     const localJobs = jobs.filter((row) => row.folderRootId === rootId);
     const localFiles = files.filter((row) => row.localRootId === rootId);
     // A Chrome destination has no folder handle. Keep its logical queue in
@@ -217,12 +223,17 @@ export async function saveProfile(rootId, settings, owner) {
     const prefs = portableSettings(
       isMain || !binding.settings ? settings : binding.settings,
     );
+    let invalidJournal = false;
+    const optimizer = encodeJournals(journals, localFiles, pendingBatch, () => {
+      invalidJournal = true;
+    });
     const updated = await storeSnapshot(root, filename, binding, {
       settings: prefs,
       downloads,
       accountId,
       history,
       catalogAccounts: [...catalogAccounts].sort(),
+      optimizer,
     });
     if (updated !== binding)
       await db.put("meta", {
@@ -235,6 +246,10 @@ export async function saveProfile(rootId, settings, owner) {
         chromeIds: chromeJobs.map((j) => j.id),
       });
     const omitted = downloads.reduce((n, d) => n + (d.omitted || 0), 0);
+    if (invalidJournal)
+      throw new Error(
+        "Часть журнала оптимизации осталась только в Chrome. Сохраните этот профиль для отмены.",
+      );
     if (omitted)
       throw new Error(
         "Часть записей ЛитРес осталась только в Chrome (" + omitted + ").",

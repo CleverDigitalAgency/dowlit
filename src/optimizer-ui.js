@@ -897,8 +897,50 @@ export async function openOptimizer({
             "opt-warn",
           ),
         );
-      for (const b of batch.books)
-        if (b.steps.some((s) => !s.permanent)) box.append(el("small", b.title));
+      const imported = batch.books.some((b) => b.imported);
+      if (imported) {
+        box.append(
+          el(
+            "p",
+            "Журнал загружен из папки библиотеки. Проверьте пути перед восстановлением. Изменённые версии сохранятся в резерве.",
+            "opt-warn",
+          ),
+        );
+        $("confirm").textContent = "Подтвердить восстановление";
+      }
+      for (const b of batch.books) {
+        if (!b.steps.some((s) => !s.permanent)) continue;
+        if (!imported) {
+          box.append(el("small", b.title));
+          continue;
+        }
+        const group = el("details");
+        group.append(el("summary", b.title));
+        for (const step of b.steps) {
+          if (step.permanent) continue;
+          group.append(
+            el(
+              "p",
+              step.created
+                ? "Созданный файл · " + step.to
+                : step.from === step.to
+                  ? "Восстановить содержимое · " + step.from
+                  : (step.to || "Из резерва") + " → " + step.from,
+            ),
+          );
+        }
+        box.append(group);
+      }
+      if (imported && batch.books.some((b) => b.steps.some((s) => s.created))) {
+        $("confirm").disabled = true;
+        box.append(
+          el(
+            "p",
+            "В плане есть созданные файлы. Для их отмены нужен прежний профиль Chrome.",
+            "opt-warn",
+          ),
+        );
+      }
       return;
     }
     const p = plans(),
@@ -1001,6 +1043,7 @@ export async function openOptimizer({
         ),
       );
     }
+    box.append(el("p", "После обработки уберём освободившиеся пустые папки."));
     warnPermanent(box, s.permanent, s.saved);
     if (single) {
       if (single.file)
@@ -1151,6 +1194,7 @@ export async function openOptimizer({
         confirmPermanent: confirmed,
         resumable: !single,
         copySource: single?.file,
+        reviewedBooks: restoring ? batch.books : undefined,
       };
       const result = restoring
         ? await undoOptimization(target, rootId, batch.batch, opts)
@@ -1176,6 +1220,21 @@ export async function openOptimizer({
       if (!pending && !result.errors.length && summary?.permanent)
         $("cost").textContent =
           "Удалено ZIP · " + summary.permanent + "   /   " + fmt(summary.saved);
+      if (result.journalWarning)
+        $("summary").append(el("p", result.journalWarning, "opt-warn"));
+      if (result.cleanup?.removed)
+        $("cost").textContent +=
+          ($("cost").textContent ? "   /   " : "") +
+          "Убрано пустых папок · " +
+          result.cleanup.removed;
+      if (result.cleanup?.skipped || result.cleanupWarning)
+        $("summary").append(
+          el(
+            "p",
+            result.cleanupWarning ||
+              "Часть папок пропущена. Проверьте их в разделе «Файлы → Очистка».",
+          ),
+        );
     } catch (e) {
       batch = await lastBatch(rootId).catch(() => null);
       pending = await pendingOptimization(rootId).catch(() => pending);

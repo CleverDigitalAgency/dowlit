@@ -61,7 +61,7 @@ async function operation(name, mode, run) {
 }
 export const db = {
   // Jobs and file records must describe the same point in time.
-  async downloadSnapshot() {
+  async downloadSnapshot(rootId) {
     const database = await openDatabase();
     return new Promise((resolve, reject) => {
       const tx = database.transaction(
@@ -74,18 +74,29 @@ export const db = {
       const checks = tx
         .objectStore("meta")
         .getAll(IDBKeyRange.bound("audio-check:", "audio-check:\uffff"));
+      // Read the completed edits and their download keys in the same transaction.
+      const prefix = "optimizer:" + rootId + ":journal:";
+      const journals =
+        rootId &&
+        tx
+          .objectStore("meta")
+          .getAll(IDBKeyRange.bound(prefix, prefix + "\uffff"));
+      const pending =
+        rootId && tx.objectStore("meta").get("optimizer:" + rootId + ":resume");
       tx.oncomplete = () =>
         resolve({
           jobs: jobs.result,
           books: books.result,
           files: files.result,
           checks: checks.result,
+          journals: journals?.result,
+          pendingBatch: pending?.result?.batch,
         });
       tx.onabort = () =>
         reject(tx.error || new Error("Не удалось прочитать очередь"));
     });
   },
-  async importProfile(profile, downloads) {
+  async importProfile(profile, downloads, journals = []) {
     const database = await openDatabase();
     return new Promise((resolve, reject) => {
       const tx = database.transaction(Object.keys(KEYS), "readwrite");
@@ -110,6 +121,8 @@ export const db = {
             }
           }
         }
+        // Never allow a copied profile to overwrite an existing journal.
+        for (const journal of journals) tx.objectStore("meta").add(journal);
         tx.objectStore("meta").add(profile);
       } catch (error) {
         tx.abort();

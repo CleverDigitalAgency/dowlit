@@ -119,3 +119,44 @@ export async function paths(root, prefix = "") {
   }
   return result.sort();
 }
+
+// Synthetic empty macOS resource fork paired with a Chrome download.
+export function blankSidecar() {
+  const bytes = new Uint8Array(4096);
+  const v = new DataView(bytes.buffer);
+  const put = (p, s) => bytes.set(new TextEncoder().encode(s), p);
+  for (const [p, n] of [
+    [0, 0x51607],
+    [4, 0x20000],
+    [26, 9],
+    [30, 50],
+    [34, 3760],
+    [38, 2],
+    [42, 3810],
+    [46, 286],
+    [92, 3810],
+    [96, 184],
+    [100, 32],
+    [120, 184],
+    [124, 11],
+    [152, 195],
+    [156, 21],
+    [4092, 0x001effff],
+  ])
+    v.setUint32(p, n);
+  v.setUint16(24, 2);
+  v.setUint16(118, 2);
+  v.setUint16(4090, 28);
+  put(8, "Mac OS X        ");
+  put(84, "ATTR");
+  put(130, "\x15com.apple.provenance");
+  put(162, "\x15com.apple.quarantine");
+  put(195, "0081;00000000;Chrome;");
+  for (const p of [3810, 4066]) {
+    v.setUint32(p, 256);
+    v.setUint32(p + 4, 256);
+    v.setUint32(p + 12, 30);
+  }
+  put(3826, "This resource fork intentionally left blank   ");
+  return bytes;
+}

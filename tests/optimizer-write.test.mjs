@@ -359,7 +359,12 @@ test("changed files, occupied targets and active jobs stop before the first chan
 
 test("rename and tag updates retain MPEG data, relink stable IDs and book.json, and roll back to exact originals", async () => {
   const f = await fixture();
-  success(await f.apply(all));
+  const applied = await f.apply(all);
+  success(applied);
+  assert.deepEqual(applied.cleanup, { removed: 4, skipped: 0 });
+  await assert.rejects(f.root.getDirectoryHandle("Издания"), {
+    name: "NotFoundError",
+  });
   const target = "Автор/История";
   const a = target + "/mp3-128/001 — Начало.mp3";
   const b = target + "/mp3-128/002 — Финал.mp3";
@@ -393,6 +398,9 @@ test("rename and tag updates retain MPEG data, relink stable IDs and book.json, 
   assert.equal(journal.restorable, 4);
   success(await f.undo(journal.batch));
   await assertRestored(f);
+  await assert.rejects(f.root.getDirectoryHandle("Автор"), {
+    name: "NotFoundError",
+  });
   assert.ok(f.updates[1].moves.some((m) => m.from === a && m.to === first));
 });
 

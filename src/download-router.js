@@ -81,6 +81,7 @@ export class DownloadRouter {
       folderRootId: record.job.folderRootId,
       folderRootName: record.job.folderRootName,
       localPath: record.path || record.job.path,
+      ...(record.receipt ? { receipt: record.receipt } : {}),
     };
   }
   async download(options, job) {
@@ -147,6 +148,14 @@ export class DownloadRouter {
           totalBytes: result.size,
           verifiedSize: result.verifiedSize,
           path: result.path,
+          receipt:
+            result.receiptKey && Number.isInteger(result.receiptCrc)
+              ? {
+                  key: result.receiptKey,
+                  crc: result.receiptCrc,
+                  path: result.path,
+                }
+              : undefined,
           stage: "",
           audioResult: audioResult(result),
           mime: result.mime || "",

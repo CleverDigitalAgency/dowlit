@@ -5,7 +5,7 @@ import { applyBookInfo, localCover } from "./book-info.js";
 import { reconcileFiles, cachedInventory } from "./file-identity.js";
 import { recoveryCandidates } from "./optimizer-identities.js";
 import { db } from "./db.js";
-import { linkedBooks, narratorList } from "./audio-index.js";
+import { linkedBooks, narratorList, sidecarAliases } from "./audio-index.js";
 import {
   getLibraryDirectoryById,
   isLibrarySystemPath,
@@ -335,12 +335,17 @@ function textBooks(rootId, rows, links, art, reading, tags) {
 
 function newDownloads(cached, downloads) {
   const known = new Set(cached.files.map((file) => file.path));
+  const currentPath = matchPaths(
+    downloads.filter((f) => f.presence === "present").map((f) => f.localPath),
+    resolveSpelling(known),
+  );
   const since = Date.parse(cached.scannedAt);
   return downloads.some(
     (file) =>
       file.presence === "present" &&
       (Date.parse(file.completedAt) > since ||
-        (!known.has(file.localPath) && file.format !== "metadata")),
+        (file.format !== "metadata" &&
+          !known.has(currentPath(file.localPath)))),
   );
 }
 
@@ -356,10 +361,15 @@ async function includeSidecars(root, rows, downloads, signal) {
       )
       .map((item) => item.localPath),
   );
-  for (const path of paths) {
+  const aliases = await sidecarAliases(root, rows, paths, signal);
+  const included = new Set(rows.map((r) => r.path));
+  for (const requested of paths) {
+    const path = aliases.get(requested) ?? requested;
+    if (included.has(path)) continue;
     signal?.throwIfAborted();
     try {
       const file = await (await resolveFile(root, path)).getFile();
+      included.add(path);
       rows.push({
         path,
         name: "book.json",

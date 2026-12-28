@@ -460,6 +460,9 @@ export class DownloadQueue {
           filename: current.filename,
           path: current.path,
           actualFilename: item.filename,
+          ...(item.folderRootId && item.receipt
+            ? { receipt: item.receipt }
+            : {}),
           size: actualSize,
           expectedSize: current.size,
           downloadId: item.id,

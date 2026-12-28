@@ -460,3 +460,31 @@ test("Chrome and folder jobs for the same file restore independently without nat
   data.chromeJobs[0].path = "../escape.mp3";
   assert.throws(() => read(data));
 });
+
+test("a portable receipt keeps only the opaque key, original relative path and CRC", () => {
+  const receipt = { key: "c".repeat(64), crc: 0, path: "Книги/Первое имя.txt" };
+  const disk = snapshot({
+    jobs: [job(text, "completed")],
+    files: [
+      {
+        ...saved(text),
+        receipt: {
+          ...receipt,
+          url: "https://example.org/Private",
+          downloadId: "Private",
+        },
+      },
+    ],
+  });
+  assert.deepEqual(disk.files[0].receipt, receipt);
+  assert.deepEqual(read(disk).files[0].receipt, receipt);
+  for (const bad of [
+    { key: "untrusted" },
+    { path: "../item.txt" },
+    { crc: 4294967296 },
+    { crc: -1 },
+  ]) {
+    disk.files[0].receipt = { ...receipt, ...bad };
+    assert.throws(() => read(disk));
+  }
+});

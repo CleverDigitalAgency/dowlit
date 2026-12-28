@@ -1,6 +1,7 @@
 import { watchProfiles } from "./portable-client.js";
 import { openOriginals } from "./originals-ui.js";
 import { openOptimizer } from "./optimizer-ui.js";
+import { openCleanup } from "./cleanup-ui.js";
 import { listImportedOriginals } from "./import-originals.js";
 import { searchFilter, narratorCredit } from "./cabinet-shelves.js";
 import { audioBatchEditor } from "./audio-batch-ui.js";
@@ -831,6 +832,7 @@ function renderSelection() {
   syncBookSelection?.(!!operation || folderChanging);
   $("organize-library").disabled = !!operation || !rows.length;
   $("optimize-library").disabled = !!operation || !root;
+  $("cleanup-library").disabled = !!operation || !root;
   $("optimize-label").textContent = selected.size
     ? "Оптимизировать выбранные"
     : "Оптимизировать";
@@ -2089,6 +2091,26 @@ async function optimize(paths) {
 }
 const actions = {
   optimize: () => optimize(),
+  cleanup: () => {
+    assertIdle();
+    if (!root) throw Error("Сначала выберите библиотеку.");
+    const id = localRootId;
+    return openCleanup({
+      root,
+      rootId: id,
+      async write(apply) {
+        assertIdle();
+        if (id !== localRootId)
+          throw Error("Библиотека изменилась. Откройте очистку заново.");
+        const op = setBusy("cleanup", "Убираем остатки");
+        try {
+          return await apply(await writableRoot(), op.controller.signal);
+        } finally {
+          endBusy(op);
+        }
+      },
+    });
+  },
   "audio-batch": () => {
     const items = selected.size ? selectedRows() : visible;
     if (
@@ -2274,7 +2296,12 @@ document.addEventListener("keydown", (event) => {
   }
 });
 for (const dialog of document.querySelectorAll("dialog")) {
-  if (["audio-batch-dialog", "optimizer-dialog"].includes(dialog.id)) continue;
+  if (
+    ["audio-batch-dialog", "optimizer-dialog", "cleanup-dialog"].includes(
+      dialog.id,
+    )
+  )
+    continue;
   dialog.addEventListener("click", (event) => {
     if (event.target !== dialog) return;
     const r = dialog.getBoundingClientRect();
